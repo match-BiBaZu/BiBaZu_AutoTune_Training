@@ -8,21 +8,34 @@ from uuid import uuid4
 import numpy as np
 import pytest
 from bibazu_autotune.analytical_model import ModelConfiguration
-from bibazu_autotune.ml.artifacts import FLIP_CLASSES, load_model, read_metadata
+from bibazu_autotune.ml.artifacts import (
+    FLIP_CLASSES,
+    GP_MODEL_KIND,
+    PHYSICS_INFORMED_FEATURES,
+    PHYSICS_INFORMED_FEATURES_LABEL,
+    RANDOM_FOREST_MODEL_KIND,
+    load_model,
+    read_metadata,
+)
 from bibazu_autotune.ml.features import context_from_snapshot
 from bibazu_autotune.ml.recommendation import RecommendationDialog
 from bibazu_autotune.ml.search import GridRange, score_grid
+from PyQt6.QtWidgets import QLabel
 from test_experiments import plan_assets as plan_assets
 from test_experiments_gui import training_window as training_window
 
-from bibazu_autotune_training.gp_training import (
+from bibazu_autotune_training.models import SweepRange
+from bibazu_autotune_training.physics_informed_features.dataset import read_campaigns
+from bibazu_autotune_training.physics_informed_features.gaussian_process import (
+    MAX_GP_TRIALS,
     create_gp,
-    read_campaigns,
+)
+from bibazu_autotune_training.physics_informed_features.training import (
     train_and_save,
     validation_folds,
 )
-from bibazu_autotune_training.models import SweepRange
 from bibazu_autotune_training.storage import CampaignStore
+from bibazu_autotune_training.training_jobs import run_training_jobs
 
 
 def campaign_for_part(
@@ -120,8 +133,19 @@ def test_train_four_parts_and_use_the_model_on_another_geometry(plan_assets, tmp
         context.analytical_gauge(grid[0].pulse_duration_ms)
     )
     metadata = read_metadata(artifact)
+    assert metadata.pop("model_approach") == PHYSICS_INFORMED_FEATURES
+    metadata_path = artifact / "metadata.json"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    assert load_model(artifact).metadata["model_approach"] == PHYSICS_INFORMED_FEATURES
+
+    metadata["model_approach"] = "residual_learning"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    with pytest.raises(ValueError, match="Modellansatz und Modelltyp"):
+        load_model(artifact)
+
+    metadata["model_approach"] = PHYSICS_INFORMED_FEATURES
     metadata["feature_version"] = "unknown"
-    (artifact / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
     with pytest.raises(ValueError, match="anderen Merkmalsatz"):
         load_model(artifact)
 
@@ -149,6 +173,7 @@ def test_reviewed_labels_without_angles_and_missing_class_detection(plan_assets,
     assert read_metadata(path)["validation"]["status"] == "unvalidated"
 
 
+@pytest.mark.parametrize("model_kind", (GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND))
 @pytest.mark.parametrize(
     "outcomes,missing",
     [
@@ -162,6 +187,7 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
     tmp_path,
     outcomes,
     missing,
+    model_kind,
 ):
     window, wait, errors = training_window
     plan, _ = plan_assets
@@ -171,6 +197,9 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
     ]
     target = campaign_for_part(tmp_path, plan, 2)
     page = window.training
+    if model_kind == RANDOM_FOREST_MODEL_KIND:
+        page.model_checkboxes[GP_MODEL_KIND].setChecked(False)
+        page.model_checkboxes[RANDOM_FOREST_MODEL_KIND].setChecked(True)
     page.add_campaigns([source.directory for source in sources])
     page.inspect_button.click()
     wait(lambda: page.worker is None)
@@ -190,6 +219,7 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
     try:
         assert dialog.models.count() == 1
         model = load_model(dialog.models.currentData())
+        assert model.metadata["model_kind"] == model_kind
         assert model.classes == tuple(label for label in FLIP_CLASSES if label != missing)
         assert model.metadata["validation"]["status"] == "validated"
         assert len(model.metadata["validation"]["confusion_matrix"]) == 2
@@ -211,3 +241,91 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
             wait(lambda: dialog.worker is None)
         dialog.close()
     assert not errors
+
+
+def test_training_page_exports_both_models_in_one_run(training_window, plan_assets, tmp_path):
+    window, wait, errors = training_window
+    plan, _ = plan_assets
+    sources = [campaign_for_part(tmp_path, plan, i) for i in range(3)]
+    target = campaign_for_part(tmp_path, plan, 3)
+    page = window.training
+    assert PHYSICS_INFORMED_FEATURES_LABEL in {label.text() for label in page.findChildren(QLabel)}
+    page.name.setText("Vergleich")
+    page.model_checkboxes[RANDOM_FOREST_MODEL_KIND].setChecked(True)
+    page.add_campaigns([source.directory for source in sources])
+    page.inspect_button.click()
+    wait(lambda: page.worker is None)
+    page.train_button.click()
+    assert page.worker is not None
+    assert not page.train_button.isEnabled()
+    wait(lambda: page.worker is None, timeout=60)
+    assert page.status.text().count("Modell gespeichert") == 2
+    assert page.report.toPlainText().count("Konfusionsmatrix") == 2
+
+    context = context_from_snapshot(
+        target.plan.snapshot, target.plan.parameters, target.plan.array_index
+    )
+    dialog = RecommendationDialog(
+        context, target.plan.snapshot["mesh_sha256"], "Neues Bauteil", 2000, 100, window
+    )
+    validations = {}
+    try:
+        assert dialog.models.count() == 2
+        for index in range(dialog.models.count()):
+            dialog.models.setCurrentIndex(index)
+            assert PHYSICS_INFORMED_FEATURES_LABEL in dialog.models.currentText()
+            model = load_model(dialog.models.currentData())
+            assert model.metadata["model_approach"] == PHYSICS_INFORMED_FEATURES
+            assert model.classes == FLIP_CLASSES
+            assert model.metadata["name"].startswith("Vergleich · ")
+            assert str(dialog.models.currentData()) in page.report.toPlainText()
+            validations[model.metadata["model_kind"]] = model.metadata["validation"]
+            dialog.search.click()
+            wait(lambda: dialog.worker is None)
+            assert dialog.grid.rowCount() == 1
+            assert set(dialog.grid.rows[0].probabilities) == set(FLIP_CLASSES)
+    finally:
+        if dialog.worker is not None:
+            wait(lambda: dialog.worker is None)
+        dialog.close()
+    assert set(validations) == {GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND}
+    gp, forest = validations[GP_MODEL_KIND], validations[RANDOM_FOREST_MODEL_KIND]
+    assert gp["folds"] == forest["folds"] == 3
+    assert gp["class_order"] == forest["class_order"]
+    assert {part: m["trials"] for part, m in gp["by_part"].items()} == {
+        part: m["trials"] for part, m in forest["by_part"].items()
+    }
+    assert not errors
+
+
+def test_failed_gp_job_does_not_discard_forest(training_window, plan_assets, tmp_path):
+    window, _, _ = training_window
+    plan, _ = plan_assets
+    data = read_campaigns([campaign_for_part(tmp_path, plan, 0).directory])
+    repeats = MAX_GP_TRIALS // len(data.labels) + 1
+    data = replace(
+        data,
+        features=np.tile(data.features, (repeats, 1)),
+        labels=data.labels * repeats,
+        groups=data.groups * repeats,
+    )
+    page = window.training
+    page.show_dataset(data)
+    assert not page.train_button.isEnabled()
+    page.model_checkboxes[RANDOM_FOREST_MODEL_KIND].setChecked(True)
+    assert not page.train_button.isEnabled()
+    page.model_checkboxes[GP_MODEL_KIND].setChecked(False)
+    assert page.train_button.isEnabled()
+
+    results = run_training_jobs(
+        data,
+        {GP_MODEL_KIND: "GP", RANDOM_FOREST_MODEL_KIND: "Forest"},
+        tmp_path / "models",
+        lambda _message: None,
+    )
+    gp, forest = results
+    assert gp.path is None and str(MAX_GP_TRIALS) in gp.error
+    assert load_model(forest.path).metadata["trials"] > MAX_GP_TRIALS
+    page.show_models(results)
+    assert "Gaußprozess · Fehler" in page.status.text()
+    assert "Random Forest · Modell gespeichert" in page.status.text()

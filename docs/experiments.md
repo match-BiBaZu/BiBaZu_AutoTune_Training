@@ -396,28 +396,31 @@ geometrische und Modellmerkmale, `outcome_*` gemessene Ergebnisse. Kennungen und
 Gruppenschlüssel verbinden Export und Originaldaten. Ein fehlender Messwert
 wird nicht durch eine Nullmessung ersetzt.
 
-## 5. Gaussian Process trainieren
+## 5. Flipklassifikatoren trainieren
 
 1. Unter **Modelltraining** mehrere `campaign.json` auswählen. Über **Kampagne
    aus Datenprüfung hinzufügen** lässt sich auch die dort geöffnete Kampagne
-   zur Liste hinzufügen. Kampagnen verschiedener Bauteile ergeben ein Modell.
+   zur Liste hinzufügen. Kampagnen verschiedener Bauteile ergeben einen gemeinsamen Datensatz.
 2. **Daten einlesen** zeigt die Klassen je Bauteil und die Ausschlussgründe.
    Das Training verwendet bestätigte SPS-Sollwerte und gültige automatische oder
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
    Maximaldrehung verwendbar. Simulierte Versuche werden ausgespart.
-3. Einen Modellnamen wählen und **GP trainieren und speichern** starten.
+3. Unter **Physics-Informed Features** Gaußprozess, Random Forest oder beide auswählen,
+   einen Modellnamen eingeben und **Trainieren und speichern** starten. Bei gemeinsamer
+   Auswahl laufen beide Aufträge parallel, sofern mindestens zwei logische Kerne verfügbar sind.
    Erforderlich sind `flipped` und mindestens eine Gegenklasse (`not_flipped`
    oder `overflipped`) im gesamten ausgewählten Datensatz. Pro Bauteil kann die
-   Klassenverteilung unterschiedlich sein. Bei zwei vorhandenen Klassen wird ein
-   Zwei-Klassen-GP trainiert. AutoTune weist die unbeobachtete Klasse als fehlende
-   Schätzung aus. Pro Lauf sind höchstens 1.500 verwendbare Versuche möglich.
+   Klassenverteilung unterschiedlich sein. Bei zwei vorhandenen Klassen weist AutoTune
+   die unbeobachtete Klasse als fehlende Schätzung aus. Für den Gaußprozess sind
+   höchstens 1.500 verwendbare Versuche pro Lauf möglich.
    Nach Änderungen in der Datenprüfung die Daten erneut einlesen.
 4. AutoTune öffnen, einen Kandidaten berechnen und **ML-Empfehlung …** wählen.
    Anschließend das Modell auswählen und das gewünschte Raster bewerten.
 
-Der Merkmalsatz `physics-v1` verwendet die SPS-Sollwerte und den analytischen
-Überdruck für die jeweilige Impulsdauer. Hinzu kommen Masse, Trägheitsmoment an
-der Kippkante, Hubhöhe, Hebelarm, wirksame Düsenfläche, Zielwinkel, Offset,
+Beide Klassifikatoren verwenden den Merkmalsatz `physics-v1`. Zu den Eingangsmerkmalen
+gehören die SPS-Sollwerte und der analytische Überdruck für die jeweilige Impulsdauer.
+Hinzu kommen Masse, Trägheitsmoment an der Kippkante, Hubhöhe, Hebelarm,
+wirksame Düsenfläche, Zielwinkel, Offset,
 Bandgeschwindigkeit und Verzögerung. Der analytische Druck wird aus dem
 archivierten Analysezustand mit der aktuellen gemeinsamen Formel berechnet.
 
@@ -430,7 +433,7 @@ Versuche.
 Ein Modellordner enthält `model.skops` und `metadata.json`.
 Unter Windows liegt der gemeinsame Speicher standardmäßig in
 `%APPDATA%/BiBaZuAutoTune/ml_models`. Die Metadaten dokumentieren
-Merkmalsversion, Kampagnen, Bibliotheksversionen und Prüfergebnisse.
+Modelltyp, Modellansatz, Merkmalsversion, Kampagnen, Bibliotheksversionen und Prüfergebnisse.
 Das Training liest die gespeicherten Kampagnen und Prüfentscheidungen.
 
 ## Prüfung

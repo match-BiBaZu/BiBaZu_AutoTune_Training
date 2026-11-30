@@ -1,0 +1,21 @@
+"""Register flip classifiers trained with physics-informed features."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from bibazu_autotune.ml.artifacts import GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND
+
+from .gaussian_process import MAX_GP_TRIALS, create_gp
+from .random_forest import create_random_forest
+
+
+@dataclass(frozen=True)
+class ClassifierSpec:
+    create: Callable
+    max_trials: int | None = None
+
+
+CLASSIFIERS = {
+    GP_MODEL_KIND: ClassifierSpec(create_gp, max_trials=MAX_GP_TRIALS),
+    RANDOM_FOREST_MODEL_KIND: ClassifierSpec(create_random_forest),
+}

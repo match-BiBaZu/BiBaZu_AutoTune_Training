@@ -1,7 +1,8 @@
 # BiBaZu AutoTune Training
 
-Eigenständige Desktop-Anwendung für die experimentelle Datenerfassung,
-Datenprüfung und Training eines Gaussian Process für zwei oder drei Flipklassen.
+Eigenständige Desktop-Anwendung für Datenerfassung, Datenprüfung und das Training
+von Gaußprozess und Random Forest für zwei oder drei Flipklassen mit
+**Physics-Informed Features**.
 Der Workflow und seine Tests
 liegen in diesem Repository. AutoTune bleibt die gemeinsame Python-Abhängigkeit
 für analytisches Modell, Geometrie, Poseauswahl und SPS-Dienst.
@@ -58,7 +59,8 @@ und gemeinsame Modellvorgaben bleiben in ihren bisherigen Benutzereinstellungen.
 
 Der vollständige [Workflow](docs/experiments.md) beschreibt Aufzeichnung,
 Klassifizierung, Datenprüfung und Modelltraining. Im Reiter **Modelltraining**
-lassen sich Kampagnen mehrerer Bauteile zu einem Trainingsdatensatz kombinieren.
+lassen sich Kampagnen mehrerer Bauteile zu einem Trainingsdatensatz kombinieren
+und beide Modelle parallel darauf trainieren.
 Gespeicherte Modelle stehen in AutoTune unter **ML-Empfehlung …** zur Auswahl.
 
 ## Tests

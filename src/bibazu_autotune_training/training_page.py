@@ -1,10 +1,18 @@
-"""Select reviewed campaigns, inspect their coverage, and train one model."""
+"""Select reviewed campaigns, inspect their coverage, and train flip classifiers."""
 
 from pathlib import Path
 
-from bibazu_autotune.ml.artifacts import FLIP_CLASSES, model_directory, read_metadata
+from bibazu_autotune.ml.artifacts import (
+    FLIP_CLASSES,
+    FLIP_MODEL_LABELS,
+    GP_MODEL_KIND,
+    PHYSICS_INFORMED_FEATURES_LABEL,
+    model_directory,
+    read_metadata,
+)
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -18,7 +26,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .gp_training import read_campaigns, train_and_save
+from .physics_informed_features import CLASSIFIERS
+from .physics_informed_features.dataset import read_campaigns
+from .physics_informed_features.training import validate_training_data
+from .training_jobs import run_training_jobs
 
 
 class TrainingWorker(QThread):
@@ -46,11 +57,21 @@ class TrainingPage(QWidget):
         self.dataset = None
 
         layout = QVBoxLayout(self)
-        title = QLabel("Gaussian Process · Flipklassifikation")
+        title = QLabel("Flipklassifikation")
         layout.addWidget(title)
         form = QFormLayout()
-        self.name = QLineEdit("GP · Physics v1")
+        self.name = QLineEdit("Flipmodell")
         form.addRow("Modellname", self.name)
+        model_row = QHBoxLayout()
+        self.model_checkboxes = {}
+        for model_kind in CLASSIFIERS:
+            choice = QCheckBox(FLIP_MODEL_LABELS[model_kind])
+            choice.setChecked(model_kind == GP_MODEL_KIND)
+            choice.toggled.connect(self.update_training_selection)
+            self.model_checkboxes[model_kind] = choice
+            model_row.addWidget(choice)
+        model_row.addStretch(1)
+        form.addRow(PHYSICS_INFORMED_FEATURES_LABEL, model_row)
         form.addRow("Speicherordner", QLabel(str(model_directory())))
         layout.addLayout(form)
         buttons = QHBoxLayout()
@@ -69,7 +90,7 @@ class TrainingPage(QWidget):
         actions = QHBoxLayout()
         self.inspect_button = QPushButton("Daten einlesen")
         self.inspect_button.clicked.connect(self.inspect)
-        self.train_button = QPushButton("GP trainieren und speichern")
+        self.train_button = QPushButton("Trainieren und speichern")
         self.train_button.clicked.connect(self.train)
         actions.addWidget(self.inspect_button)
         actions.addWidget(self.train_button)
@@ -133,17 +154,47 @@ class TrainingPage(QWidget):
 
     def update_controls(self):
         busy = self.worker is not None
-        for widget in (self.add, self.add_current, self.remove, self.campaigns, self.name):
+        for widget in (
+            self.add,
+            self.add_current,
+            self.remove,
+            self.campaigns,
+            self.name,
+            *self.model_checkboxes.values(),
+        ):
             widget.setEnabled(not busy)
         self.inspect_button.setEnabled(not busy and self.campaigns.count() > 0)
-        ready = False
-        if self.dataset is not None:
-            try:
-                self.dataset.validate()
-                ready = True
-            except ValueError:
-                pass
-        self.train_button.setEnabled(not busy and ready and bool(self.name.text().strip()))
+        self.train_button.setEnabled(
+            not busy and bool(self.name.text().strip()) and not self.training_selection_error()
+        )
+
+    def selected_model_kinds(self):
+        return tuple(kind for kind, choice in self.model_checkboxes.items() if choice.isChecked())
+
+    def training_selection_error(self):
+        if self.dataset is None:
+            return "Kampagnen auswählen und Daten einlesen."
+        kinds = self.selected_model_kinds()
+        if not kinds:
+            return "Mindestens ein Modell auswählen."
+        try:
+            validate_training_data(self.dataset, kinds)
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
+    def update_training_selection(self):
+        if error := self.training_selection_error():
+            self.status.setText(error)
+        else:
+            missing = [label for label in FLIP_CLASSES if label not in self.dataset.counts]
+            if missing:
+                self.status.setText(
+                    "Zwei-Klassen-Training möglich. Keine Schätzung für " + ", ".join(missing) + "."
+                )
+            else:
+                self.status.setText("Trainingsdaten bereit.")
+        self.update_controls()
 
     def start_worker(self, operation, on_result):
         if self.worker is not None:
@@ -186,37 +237,48 @@ class TrainingPage(QWidget):
             lines.extend(("", "Nicht verwendet:"))
             lines.extend(f"{count} × {reason}" for reason, count in data.excluded.items())
         self.report.setPlainText("\n".join(lines))
-        try:
-            data.validate()
-        except ValueError as exc:
-            self.status.setText(str(exc))
-        else:
-            missing = [label for label in FLIP_CLASSES if not counts[label]]
-            if missing:
-                self.status.setText(
-                    "Zwei-Klassen-Training möglich. Keine Schätzung für " + ", ".join(missing) + "."
-                )
-            else:
-                self.status.setText("Trainingsdaten bereit.")
+        self.update_training_selection()
 
     def train(self):
+        if not self.train_button.isEnabled():
+            return
         dataset, name = self.dataset, self.name.text().strip()
-        self.status.setText("Trainingslauf startet …")
+        kinds = self.selected_model_kinds()
+        names = {
+            kind: f"{name} · {FLIP_MODEL_LABELS[kind]}" if len(kinds) > 1 else name
+            for kind in kinds
+        }
+        directory = model_directory()
+        labels = " und ".join(FLIP_MODEL_LABELS[kind] for kind in kinds)
+        self.status.setText(f"Training startet für {labels} …")
+        self.start_worker(
+            lambda progress: run_training_jobs(dataset, names, directory, progress),
+            self.show_models,
+        )
 
-        def fit(progress):
-            return train_and_save(dataset, name, progress=progress)
+    def show_models(self, results):
+        statuses = []
+        reports = [self.report.toPlainText()]
+        for result in results:
+            label = FLIP_MODEL_LABELS[result.model_kind]
+            if result.path is None:
+                status = f"Fehler: {result.error}"
+                reports.append(f"{label}\n{status}")
+            else:
+                status, lines = self.model_report(result.path)
+                reports.append("\n".join([label, str(result.path), *lines]))
+            statuses.append(f"{label} · {status}")
+        self.status.setText("\n".join(statuses))
+        self.report.setPlainText("\n\n".join(reports))
 
-        self.start_worker(fit, self.show_model)
-
-    def show_model(self, path):
+    def model_report(self, path):
         try:
             metadata = read_metadata(path)
             validation = metadata["validation"]
         except (OSError, ValueError, KeyError) as exc:
-            self.status.setText(f"Modell gespeichert in {path}. Prüfbericht nicht lesbar: {exc}")
-            return
+            return "Modell gespeichert", [f"Prüfbericht nicht lesbar: {exc}"]
         if validation["status"] == "validated":
-            self.status.setText(
+            status = (
                 f"Modell gespeichert · {validation['folds']} Gruppenfalten · "
                 f"Log Loss {validation['log_loss']:.3f}"
             )
@@ -229,11 +291,9 @@ class TrainingPage(QWidget):
                 name = self.dataset.by_part[part]["name"]
                 lines.append(f"{name} ({part[:8]}) · Log Loss {result['log_loss']:.3f}")
         else:
-            self.status.setText("Modell gespeichert · An neuen Bauteilen ungeprüft")
+            status = "Modell gespeichert · An neuen Bauteilen ungeprüft"
             lines = ["Bauteilprüfung benötigt alle modellierten Klassen in jeder Trainingsfalte."]
         missing = [label for label in FLIP_CLASSES if label not in metadata["classes"]]
         if missing:
             lines.insert(0, "Keine Schätzung für " + ", ".join(missing) + ".")
-        self.report.setPlainText(
-            self.report.toPlainText() + "\n\n" + str(path) + "\n" + "\n".join(lines)
-        )
+        return status, lines
