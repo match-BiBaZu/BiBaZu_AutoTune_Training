@@ -10,19 +10,24 @@ import pytest
 from bibazu_autotune.analytical_model import ModelConfiguration
 from bibazu_autotune.ml.artifacts import (
     FLIP_CLASSES,
+    FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
+    MLP_MODEL_KIND,
     PHYSICS_INFORMED_FEATURES,
     PHYSICS_INFORMED_FEATURES_LABEL,
     RANDOM_FOREST_MODEL_KIND,
     load_model,
     read_metadata,
+    save_model,
 )
 from bibazu_autotune.ml.features import context_from_snapshot
 from bibazu_autotune.ml.recommendation import RecommendationDialog
 from bibazu_autotune.ml.search import GridRange, score_grid
 from PyQt6.QtWidgets import QLabel
+from skops.io import dump
 from test_experiments import plan_assets as plan_assets
 from test_experiments_gui import training_window as training_window
+from threadpoolctl import threadpool_limits
 
 from bibazu_autotune_training.models import SweepRange
 from bibazu_autotune_training.physics_informed_features.dataset import read_campaigns
@@ -30,6 +35,7 @@ from bibazu_autotune_training.physics_informed_features.gaussian_process import 
     MAX_GP_TRIALS,
     create_gp,
 )
+from bibazu_autotune_training.physics_informed_features.neural_network import create_mlp
 from bibazu_autotune_training.physics_informed_features.training import (
     train_and_save,
     validation_folds,
@@ -173,7 +179,42 @@ def test_reviewed_labels_without_angles_and_missing_class_detection(plan_assets,
     assert read_metadata(path)["validation"]["status"] == "unvalidated"
 
 
-@pytest.mark.parametrize("model_kind", (GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND))
+@pytest.mark.parametrize("outcomes", [("not_flipped", "flipped", "flipped"), FLIP_CLASSES])
+def test_mlp_export_preserves_class_probabilities(plan_assets, tmp_path, outcomes):
+    plan, _ = plan_assets
+    source = campaign_for_part(tmp_path, plan, 0, outcomes=outcomes)
+    data = read_campaigns([source.directory])
+    estimator = create_mlp()
+    with threadpool_limits(limits=1):
+        estimator.fit(data.features, data.labels)
+        before_export = estimator.predict_proba(data.features)
+
+    artifact = save_model(
+        estimator,
+        {
+            "name": "MLP",
+            "part_groups": sorted(set(data.groups)),
+            "validation": {"status": "unvalidated", "folds": 0},
+            "feature_bounds": np.column_stack(
+                [data.features.min(axis=0), data.features.max(axis=0)]
+            ).tolist(),
+        },
+        tmp_path / "models",
+        model_kind=MLP_MODEL_KIND,
+    )
+    loaded = load_model(artifact)
+    expected_classes = tuple(label for label in FLIP_CLASSES if label in outcomes)
+    assert loaded.classes == expected_classes
+    assert loaded.metadata["model_approach"] == PHYSICS_INFORMED_FEATURES
+    order = [list(estimator.classes_).index(label) for label in expected_classes]
+    np.testing.assert_allclose(loaded.probabilities(data.features), before_export[:, order])
+
+    dump(estimator.steps[-1][1], artifact / "model.skops")
+    with pytest.raises(ValueError, match="geladene Klassifikator"):
+        load_model(artifact)
+
+
+@pytest.mark.parametrize("model_kind", (GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND, MLP_MODEL_KIND))
 @pytest.mark.parametrize(
     "outcomes,missing",
     [
@@ -197,9 +238,8 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
     ]
     target = campaign_for_part(tmp_path, plan, 2)
     page = window.training
-    if model_kind == RANDOM_FOREST_MODEL_KIND:
-        page.model_checkboxes[GP_MODEL_KIND].setChecked(False)
-        page.model_checkboxes[RANDOM_FOREST_MODEL_KIND].setChecked(True)
+    for kind, checkbox in page.model_checkboxes.items():
+        checkbox.setChecked(kind == model_kind)
     page.add_campaigns([source.directory for source in sources])
     page.inspect_button.click()
     wait(lambda: page.worker is None)
@@ -243,7 +283,7 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
     assert not errors
 
 
-def test_training_page_exports_both_models_in_one_run(training_window, plan_assets, tmp_path):
+def test_training_page_exports_three_models_in_one_run(training_window, plan_assets, tmp_path):
     window, wait, errors = training_window
     plan, _ = plan_assets
     sources = [campaign_for_part(tmp_path, plan, i) for i in range(3)]
@@ -252,6 +292,7 @@ def test_training_page_exports_both_models_in_one_run(training_window, plan_asse
     assert PHYSICS_INFORMED_FEATURES_LABEL in {label.text() for label in page.findChildren(QLabel)}
     page.name.setText("Vergleich")
     page.model_checkboxes[RANDOM_FOREST_MODEL_KIND].setChecked(True)
+    page.model_checkboxes[MLP_MODEL_KIND].setChecked(True)
     page.add_campaigns([source.directory for source in sources])
     page.inspect_button.click()
     wait(lambda: page.worker is None)
@@ -259,8 +300,8 @@ def test_training_page_exports_both_models_in_one_run(training_window, plan_asse
     assert page.worker is not None
     assert not page.train_button.isEnabled()
     wait(lambda: page.worker is None, timeout=60)
-    assert page.status.text().count("Modell gespeichert") == 2
-    assert page.report.toPlainText().count("Konfusionsmatrix") == 2
+    assert page.status.text().count("Modell gespeichert") == 3
+    assert page.report.toPlainText().count("Konfusionsmatrix") == 3
 
     context = context_from_snapshot(
         target.plan.snapshot, target.plan.parameters, target.plan.array_index
@@ -270,31 +311,35 @@ def test_training_page_exports_both_models_in_one_run(training_window, plan_asse
     )
     validations = {}
     try:
-        assert dialog.models.count() == 2
+        assert dialog.models.count() == 3
         for index in range(dialog.models.count()):
             dialog.models.setCurrentIndex(index)
             assert PHYSICS_INFORMED_FEATURES_LABEL in dialog.models.currentText()
             model = load_model(dialog.models.currentData())
+            model_kind = model.metadata["model_kind"]
+            assert FLIP_MODEL_LABELS[model_kind] in dialog.models.currentText()
             assert model.metadata["model_approach"] == PHYSICS_INFORMED_FEATURES
             assert model.classes == FLIP_CLASSES
             assert model.metadata["name"].startswith("Vergleich · ")
             assert str(dialog.models.currentData()) in page.report.toPlainText()
-            validations[model.metadata["model_kind"]] = model.metadata["validation"]
+            validations[model_kind] = model.metadata["validation"]
             dialog.search.click()
             wait(lambda: dialog.worker is None)
             assert dialog.grid.rowCount() == 1
+            assert "Vorschlag" in dialog.status.text()
             assert set(dialog.grid.rows[0].probabilities) == set(FLIP_CLASSES)
     finally:
         if dialog.worker is not None:
             wait(lambda: dialog.worker is None)
         dialog.close()
-    assert set(validations) == {GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND}
-    gp, forest = validations[GP_MODEL_KIND], validations[RANDOM_FOREST_MODEL_KIND]
-    assert gp["folds"] == forest["folds"] == 3
-    assert gp["class_order"] == forest["class_order"]
-    assert {part: m["trials"] for part, m in gp["by_part"].items()} == {
-        part: m["trials"] for part, m in forest["by_part"].items()
-    }
+    assert set(validations) == {GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND, MLP_MODEL_KIND}
+    trials_by_part = {source.plan.snapshot["mesh_sha256"]: len(FLIP_CLASSES) for source in sources}
+    for validation in validations.values():
+        assert validation["folds"] == len(sources)
+        assert validation["class_order"] == sorted(FLIP_CLASSES)
+        assert {
+            part: metrics["trials"] for part, metrics in validation["by_part"].items()
+        } == trials_by_part
     assert not errors
 
 

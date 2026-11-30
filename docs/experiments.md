@@ -405,9 +405,10 @@ wird nicht durch eine Nullmessung ersetzt.
    Das Training verwendet bestätigte SPS-Sollwerte und gültige automatische oder
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
    Maximaldrehung verwendbar. Simulierte Versuche werden ausgespart.
-3. Unter **Physics-Informed Features** Gaußprozess, Random Forest oder beide auswählen,
-   einen Modellnamen eingeben und **Trainieren und speichern** starten. Bei gemeinsamer
-   Auswahl laufen beide Aufträge parallel, sofern mindestens zwei logische Kerne verfügbar sind.
+3. Unter **Physics-Informed Features** Gaußprozess, Random Forest oder neuronales
+   Netzwerk (MLP) auswählen, einen Modellnamen eingeben und **Trainieren und speichern**
+   starten. Mehrere Modelle lassen sich gemeinsam starten. Bei mindestens zwei logischen
+   Kernen laufen bis zu zwei Aufträge gleichzeitig.
    Erforderlich sind `flipped` und mindestens eine Gegenklasse (`not_flipped`
    oder `overflipped`) im gesamten ausgewählten Datensatz. Pro Bauteil kann die
    Klassenverteilung unterschiedlich sein. Bei zwei vorhandenen Klassen weist AutoTune
@@ -417,7 +418,7 @@ wird nicht durch eine Nullmessung ersetzt.
 4. AutoTune öffnen, einen Kandidaten berechnen und **ML-Empfehlung …** wählen.
    Anschließend das Modell auswählen und das gewünschte Raster bewerten.
 
-Beide Klassifikatoren verwenden den Merkmalsatz `physics-v1`. Zu den Eingangsmerkmalen
+Alle Klassifikatoren verwenden den Merkmalsatz `physics-v1`. Zu den Eingangsmerkmalen
 gehören die SPS-Sollwerte und der analytische Überdruck für die jeweilige Impulsdauer.
 Hinzu kommen Masse, Trägheitsmoment an der Kippkante, Hubhöhe, Hebelarm,
 wirksame Düsenfläche, Zielwinkel, Offset,
