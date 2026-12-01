@@ -167,7 +167,9 @@ def test_v3_keeps_an_ambiguous_late_motion_under_review(tail_problem):
     assert result["quality"] == "review_required"
 
 
-def test_saved_reanalysis_preserves_review_decisions_and_original_records(plan_assets, tmp_path):
+def test_saved_reanalysis_preserves_reviews_and_sets_direction_for_new_trials(
+    plan_assets, tmp_path
+):
     from bibazu_autotune_training.dataset import DatasetReader
 
     plan, assets = plan_assets
@@ -176,10 +178,28 @@ def test_saved_reanalysis_preserves_review_decisions_and_original_records(plan_a
         classification=ClassificationConfig(180, observable_confirmed=True, algorithm_version=2),
     )
     store = CampaignStore.create(tmp_path / "campaigns", plan, assets=assets)
+
+    def save_clip(trial_id, rows):
+        clip = store.trial_directory(trial_id) / "clip"
+        atomic_json(
+            clip / "manifest.json",
+            {
+                "schema_version": 2,
+                "stop_reason": "part_left",
+                "frame_count": len(rows),
+                "metadata": {"run_id": store.campaign_id, "trial_id": trial_id},
+                "media": {"file": "review.mp4", "state": "failed"},
+                "frames": [
+                    {"timestamp": row["timestamp"], "frame_id": row["frame_id"], "measurement": row}
+                    for row in rows
+                ],
+            },
+        )
+        return clip
+
     trials = []
     for slot in range(2):
         trial_id = uuid4().hex
-        directory = store.trial_directory(trial_id)
         rows = rotation_with_late_tracking_break()
         original, _ = evaluate(rows, plan.classification)
         store.save_trial(
@@ -196,19 +216,7 @@ def test_saved_reanalysis_preserves_review_decisions_and_original_records(plan_a
                 "evaluation": original,
             }
         )
-        atomic_json(
-            directory / "clip/manifest.json",
-            {
-                "schema_version": 2,
-                "stop_reason": "part_left",
-                "frame_count": len(rows),
-                "metadata": {"run_id": store.campaign_id, "trial_id": trial_id},
-                "frames": [
-                    {"timestamp": row["timestamp"], "frame_id": row["frame_id"], "measurement": row}
-                    for row in rows
-                ],
-            },
-        )
+        save_clip(trial_id, rows)
         trials.append(trial_id)
     store.annotate(trials[0], "not_flipped", False, "Sichtprüfung")
     originals = {path: path.read_bytes() for path in store.directory.rglob("*.json")}
@@ -223,6 +231,27 @@ def test_saved_reanalysis_preserves_review_decisions_and_original_records(plan_a
     assert data[1]["evaluation_version"] == 3
     assert not store.pending_repeats()
     assert all(path.read_bytes() == content for path, content in originals.items())
+
+    trial_id = uuid4().hex
+    rows = measurements(-270)
+    clip = save_clip(trial_id, rows)
+    record = store.finish(
+        {
+            "trial_id": trial_id,
+            "slot": 1,
+            "created_utc": "2026-11-26T12:00:02Z",
+        },
+        {"status": "completed", "clip_path": str(clip)},
+    )
+    assert record["evaluation"]["label"] == "overflipped"
+    assert store.trial_classification(trial_id).camera_direction == -1
+    store.save_angle_review(trial_id, 0, len(rows) - 1, "Gespeicherte Prüfauswahl")
+    record["resolution"] = "accepted"
+    store.save_trial(record)
+    store.reanalyse(1)
+    review = store.angle_review(trial_id)
+    assert review["usable"]
+    assert review["evaluation"]["rotation_deg"] == pytest.approx(-270)
 
 
 @pytest.mark.parametrize("final", [90, 180, 360])

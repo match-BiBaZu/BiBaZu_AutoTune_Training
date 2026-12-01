@@ -13,6 +13,7 @@ import uuid
 from collections import Counter
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
+from itertools import count
 from pathlib import Path
 
 from bibazu_autotune.engine import atomic_json
@@ -30,6 +31,19 @@ class InsufficientSpaceError(OSError):
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def _campaign_name(plan, mesh, created_utc):
+    part = re.sub(r"[^\w.-]+", "-", Path(mesh).stem)[:48].strip("._-") or "Werkstueck"
+    local_time = datetime.fromisoformat(created_utc).astimezone()
+    if plan.context.get("kind") == "manual":
+        angle = f"{plan.classification.target_angle_deg:.3f}".rstrip("0").rstrip(".")
+        transition = f"{angle}Grad"
+    else:
+        source = plan.context["source_pose_id"]
+        target = plan.context["target_pose_id"]
+        transition = re.sub(r"[^\w.-]+", "-", f"Pose-{source}-zu-{target}")[:40].rstrip(".-")
+    return f"{part}_{local_time:%Y-%m-%d_%H-%M}_{transition}"
 
 
 def read_json(path):
@@ -153,10 +167,15 @@ class CampaignStore:
     def delete(self):
         """Delete exactly this identified campaign; never follow linked directories."""
         target = self.directory.resolve(strict=True)
-        if not re.fullmatch(r"[0-9a-f]{32}", self.campaign_id) or target.name != self.campaign_id:
+        directory_name = self.manifest.get("campaign_name", self.campaign_id)
+        if not re.fullmatch(r"[0-9a-f]{32}", self.campaign_id) or target.name != directory_name:
             raise ValueError("Nur ein eindeutig benannter Kampagnenordner darf gelöscht werden.")
         manifest = read_json(target / "campaign.json")
-        if manifest.get("campaign_id") != self.campaign_id or manifest.get("schema_version") != 1:
+        if (
+            manifest.get("campaign_id") != self.campaign_id
+            or manifest.get("schema_version") != SCHEMA_VERSION
+            or manifest.get("campaign_name", self.campaign_id) != directory_name
+        ):
             raise ValueError("Kampagnenkennung stimmt nicht mit dem Löschziel überein.")
         for directory, folders, files in os.walk(target, followlinks=False):
             for name in (*folders, *files):
@@ -176,11 +195,22 @@ class CampaignStore:
     @classmethod
     def create(cls, root, plan, *, assets=None, metadata=None):
         plan.validate()
+        if not assets or assets.get("mesh") is None:
+            raise ValueError("Die Kampagne benötigt eine archivierte STL.")
         campaign_id = uuid.uuid4().hex
-        directory = Path(root).resolve() / campaign_id
-        directory.mkdir(parents=True, exist_ok=False)
+        created_utc = utc_now()
+        campaign_name = _campaign_name(plan, assets["mesh"], created_utc)
+        root = Path(root).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        for index in count(1):
+            directory = root / (campaign_name if index == 1 else f"{campaign_name}_{index}")
+            try:
+                directory.mkdir()
+            except FileExistsError:
+                continue
+            break
         records = []
-        for name, source in (assets or {}).items():
+        for name, source in assets.items():
             source = Path(source).resolve()
             if not re.fullmatch(r"[a-z_]+", name):
                 raise ValueError("Ungültiger Assetname.")
@@ -199,14 +229,13 @@ class CampaignStore:
                     "source_path": str(source),
                 }
             )
-        if not any(item["kind"] == "mesh" for item in records):
-            raise ValueError("Die Kampagne benötigt eine archivierte STL.")
         atomic_json(
             directory / "campaign.json",
             {
                 "schema_version": SCHEMA_VERSION,
                 "campaign_id": campaign_id,
-                "created_utc": utc_now(),
+                "campaign_name": directory.name,
+                "created_utc": created_utc,
                 "plan": plan.to_dict(),
                 "assets": records,
                 "metadata": metadata or {},
@@ -338,16 +367,22 @@ class CampaignStore:
                 "schema_version": 1,
                 "created_utc": utc_now(),
                 "camera_direction": camera_direction,
+                "apply_to_capture": True,
                 "evaluations": evaluations,
             },
         )
         return counts
 
     def trial_classification(self, trial_id):
-        analysis = self.automatic_reanalysis()
-        if trial_id in analysis.get("evaluations", {}):
-            return replace(self.plan.classification, camera_direction=analysis["camera_direction"])
-        return self.plan.classification
+        return self._classification_for(self.trial(trial_id))
+
+    def _classification_for(self, record):
+        config = self.plan.classification
+        direction = record.get(
+            "reanalysis_camera_direction",
+            record.get("evaluation_camera_direction", config.camera_direction),
+        )
+        return replace(config, camera_direction=direction)
 
     def next_slot(self):
         # Trial records are authoritative: a crash between record and checkpoint is harmless.
@@ -362,22 +397,22 @@ class CampaignStore:
         return len(self.plan.points()) * self.plan.repetitions
 
     def pending_repeats(self, point_index=None):
-        records = self.trials()
-        resolved = {r["slot"] for r in records if r.get("resolution") in {"accepted", "skipped"}}
         latest = {}
-        for record in records:
-            if record["slot"] not in resolved and record.get("resolution") == "uncertain":
-                if point_index is None or record["point_index"] == point_index:
-                    latest[record["slot"]] = record
-        pending = []
-        for slot in sorted(latest):
-            record = latest[slot]
-            annotation = self.annotation(record["trial_id"])
-            if annotation and (annotation["excluded"] or annotation["label"] is not None):
-                # Resolve the attempt without changing its original automatic result.
-                continue
-            pending.append(record)
-        return pending
+        for record in self.trials():
+            if record.get("resolution") in {"accepted", "uncertain", "skipped"} and (
+                point_index is None or record["point_index"] == point_index
+            ):
+                latest[record["slot"]] = record
+        return [latest[slot] for slot in sorted(latest) if self.needs_repeat(latest[slot])]
+
+    def needs_repeat(self, record):
+        annotation = self.annotation(record["trial_id"])
+        if annotation:
+            if annotation["excluded"]:
+                return True
+            if annotation["label"] is not None:
+                return False
+        return record.get("resolution") != "accepted"
 
     def checkpoint(self, slot, state, *, scheduler=None):
         atomic_json(
@@ -474,9 +509,14 @@ class CampaignStore:
                 for frame in frames
             ]
         plan = self.plan
+        analysis = self.automatic_reanalysis()
+        config = plan.classification
+        if analysis.get("apply_to_capture") is True:
+            config = replace(config, camera_direction=analysis["camera_direction"])
+            record["evaluation_camera_direction"] = config.camera_direction
         evaluation, samples = evaluate_capture(
             rows,
-            plan.classification,
+            config,
             manifest,
             record,
             measure_angular_velocity=plan.measure_angular_velocity,
@@ -706,15 +746,16 @@ class CampaignStore:
                     raise ValueError(
                         "Flipklasse wurde seit der automatischen Bereichssuche geändert."
                     )
-            config = self.trial_classification(trial_id)
+            record = self.trial(trial_id)
+            config = self._classification_for(record)
             stored_config = entry["classification"]
             manual_points = entry.get("selection_method") == "manual_points"
+            stored_direction = stored_config["camera_direction"]
             matching_config = stored_config in (asdict(config), asdict(self.plan.classification))
-            if manual_points:
-                matching_config = stored_config == {
-                    **asdict(config),
-                    "camera_direction": stored_config["camera_direction"],
-                }
+            if manual_points or "reanalysis_camera_direction" in record:
+                matching_config = stored_direction in (-1, 1) and stored_config == asdict(
+                    replace(config, camera_direction=stored_direction)
+                )
             if not matching_config:
                 raise ValueError("Auswertekonfiguration wurde seit der Bereichsprüfung geändert.")
             rows = self.angle_measurements(trial_id)
@@ -722,7 +763,7 @@ class CampaignStore:
                 raise ValueError("Winkelmessreihe wurde seit der Bereichsprüfung geändert.")
             if manual_points:
                 saved = entry["evaluation"]
-                change = stored_config["camera_direction"] * config.camera_direction
+                change = stored_direction * config.camera_direction
                 entry = {
                     **entry,
                     "evaluation": manual_angles(
@@ -731,7 +772,7 @@ class CampaignStore:
                     ),
                 }
             elif (
-                stored_config["camera_direction"] != config.camera_direction
+                stored_direction != config.camera_direction
                 or "max_target_rotation_deg" not in entry["evaluation"]
             ):
                 evaluation = interval_evaluation(

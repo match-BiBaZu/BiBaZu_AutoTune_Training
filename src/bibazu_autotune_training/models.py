@@ -12,6 +12,7 @@ from bibazu_autotune.trial_context import validate_context
 
 LABELS = ("not_flipped", "flipped", "overflipped")
 DEFAULT_REPEAT_TIMING = "campaign_end"
+DEFAULT_SETTLING_SECONDS = 2.0
 GOOD_REVIEW_REASON = "Nach Sichtprüfung als gut freigegeben"
 BAD_REVIEW_REASON = "Als schlechte Daten ausgeschlossen"
 AUTOMATIC_REVIEW_REASON = "Automatisch gültige Auswertung gesammelt bestätigt"
@@ -95,7 +96,7 @@ class ExperimentPlan:
     pulse: SweepRange
     classification: ClassificationConfig
     repetitions: int = 5
-    settling_seconds: float = 5.0
+    settling_seconds: float = DEFAULT_SETTLING_SECONDS
     trial_timeout_seconds: float = 60.0
     snapshot: dict = field(default_factory=dict)
     capture_start_mode: str | None = "presence"
@@ -105,10 +106,13 @@ class ExperimentPlan:
     measure_belt_lift: bool = False
     belt_lift_threshold_px: float = 3.0
     measure_angular_velocity: bool = False
+    measure_shape_features: bool = False
 
     def validate(self):
         if type(self.measure_angular_velocity) is not bool:
             raise ValueError("Winkelgeschwindigkeit muss ein- oder ausgeschaltet sein.")
+        if type(self.measure_shape_features) is not bool:
+            raise ValueError("STL-Formauswertung muss ein- oder ausgeschaltet sein.")
         if type(self.measure_belt_lift) is not bool:
             raise ValueError("Abhebeerkennung muss ein- oder ausgeschaltet sein.")
         finite(self.belt_lift_threshold_px, "Abhebeschwelle [px]", 0.1, 1000)
@@ -169,6 +173,7 @@ class ExperimentPlan:
     @classmethod
     def from_dict(cls, value):
         value = copy.deepcopy(value)
+        value.setdefault("settling_seconds", 5.0)
         value.setdefault("capture_start_mode", None)  # Preserve legacy campaign trigger semantics.
         value.setdefault("presence_confirm_seconds", None)
         value.setdefault("uncertain_repeat_timing", "series_end")

@@ -2,6 +2,7 @@
 
 import pytest
 from bibazu_autotune.clients import ApiFailure
+from bibazu_autotune.engine import atomic_json
 from test_experiments import experiment as experiment
 from test_experiments import plan_assets as plan_assets
 
@@ -144,16 +145,28 @@ def test_delete_only_selected_campaign_after_stop(experiment, tmp_path, plan_ass
     assert runner.store is None
 
 
-def test_delete_rejects_changed_campaign_identity(experiment):
-    from bibazu_autotune.engine import atomic_json
-
+@pytest.mark.parametrize("field, value", [("campaign_id", "f" * 32), ("campaign_name", "other")])
+def test_delete_rejects_changed_campaign_identity(experiment, field, value):
     runner, pressure, vision, clock, until, events = experiment
     store = runner.store
-    manifest = dict(store.manifest, campaign_id="f" * 32)
+    manifest = dict(store.manifest, **{field: value})
     atomic_json(store.directory / "campaign.json", manifest)
     with pytest.raises(ValueError, match="Kennung|kennung"):
         store.delete()
     assert (store.directory / "campaign.json").exists()
+
+
+def test_delete_still_accepts_legacy_uuid_directory(plan_assets, tmp_path):
+    plan, assets = plan_assets
+    store = CampaignStore.create(tmp_path / "runs", plan, assets=assets)
+    manifest = dict(store.manifest)
+    del manifest["campaign_name"]
+    atomic_json(store.directory / "campaign.json", manifest)
+    legacy_directory = store.directory.rename(store.directory.with_name(store.campaign_id))
+
+    CampaignStore(legacy_directory).delete()
+
+    assert not legacy_directory.exists()
 
 
 def test_delete_failure_reports_failure_without_restarting_campaign(experiment, monkeypatch):

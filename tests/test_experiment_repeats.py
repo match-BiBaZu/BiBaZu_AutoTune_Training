@@ -105,7 +105,8 @@ def test_campaign_end_batches_survive_resume_and_confirm_each_parameter_change(s
     until("gate")
     assert runner.repeat_active and runner.slot == 3
     assert len(runner.store.trials()) == 9
-    runner.confirm()
+    assert runner.repeating_completed_sweep()
+    runner.confirm_automatically()
     until("complete")
     records = runner.store.trials()
     assert len(records) == 10
@@ -140,7 +141,7 @@ def test_repeated_uncertainty_is_offered_again_without_infinite_automatic_retrie
 
 @pytest.mark.parametrize(
     "label,excluded,resolved",
-    [("not_flipped", False, True), (None, True, True), (None, False, False)],
+    [("not_flipped", False, True), (None, True, False), (None, False, False)],
 )
 def test_manual_decision_updates_pending_series_without_changing_raw_result(
     schedule, label, excluded, resolved
@@ -187,7 +188,7 @@ def test_reviewed_campaign_stays_complete_after_resume(schedule):
     directory = runner.store.directory
     first, second = runner.store.pending_repeats()
     runner.store.annotate(first["trial_id"], "not_flipped", False, "Gut")
-    runner.store.annotate(second["trial_id"], None, True, "Schlecht")
+    runner.store.annotate(second["trial_id"], "overflipped", False, "Gut")
     runner.refresh_reviews(directory)
     assert runner.state == "complete" and not runner.pending_repeat_slots
     runner.release()
@@ -207,7 +208,7 @@ def test_review_of_queued_retry_does_not_interrupt_current_attempt(schedule):
     queued = runner.store.pending_repeats()[1]
     runner.repeat_uncertain()
     active = runner.record["trial_id"]
-    runner.store.annotate(queued["trial_id"], None, True, "Schlecht")
+    runner.store.annotate(queued["trial_id"], "not_flipped", False, "Gut")
     runner.refresh_reviews(runner.store.directory)
     assert runner.record["trial_id"] == active
     assert len(runner.repeat_queue) == 2  # The active head remains until normal completion.
@@ -243,7 +244,7 @@ def test_resume_prunes_a_persisted_retry_queue_after_review(schedule):
     directory = runner.store.directory
     remaining = runner.repeat_queue[0]
     runner.release()
-    runner.store.annotate(remaining["trial_id"], None, True, "Schlecht")
+    runner.store.annotate(remaining["trial_id"], "flipped", False, "Gut")
     runner.connect()
     runner.tick()
     runner.resume(directory)
@@ -270,6 +271,9 @@ def test_review_of_old_attempt_does_not_hide_a_new_uncertain_retry(schedule):
     assert runner.pending_repeat_slots == {latest["slot"]: latest["trial_id"]}
     runner.store.annotate(latest["trial_id"], None, True, "Neuen Versuch ausgeschlossen")
     runner.refresh_reviews(runner.store.directory)
+    assert runner.pending_repeat_slots == {latest["slot"]: latest["trial_id"]}
+    runner.store.annotate(latest["trial_id"], "flipped", False, "Neuen Versuch freigegeben")
+    runner.refresh_reviews(runner.store.directory)
     assert runner.state == "gate" and not runner.pending_repeat_slots
 
 
@@ -281,8 +285,37 @@ def test_pruning_reviewed_queue_keeps_new_uncertainty_visible(schedule):
     runner.repeat_uncertain()
     until("gate")
     remaining = runner.repeat_queue[0]
-    runner.store.annotate(remaining["trial_id"], None, True, "Schlecht")
+    runner.store.annotate(remaining["trial_id"], "not_flipped", False, "Gut")
     runner.refresh_reviews(runner.store.directory)
     assert runner.state == "review_pending"
     assert not runner.repeat_active and not runner.repeat_queue
     assert len(runner.pending_repeat_slots) == 1
+
+
+def test_campaign_replaces_one_skipped_one_excluded_and_one_uncertain_slot(schedule):
+    runner, _, create, _, until = schedule
+    create("campaign_end")
+    runner.confirm()
+    runner.pause()
+    until("paused")
+    runner.skip()
+    finish_campaign(runner, until)
+    store = runner.store
+    originals = store.trials()
+    excluded = originals[1]
+    assert excluded["slot"] == 1 and excluded["resolution"] == "accepted"
+    store.annotate(excluded["trial_id"], "flipped", True, "Ungültig")
+    assert [r["slot"] for r in store.pending_repeats()] == [0, 1, 3]
+
+    runner.repeat_uncertain()
+    until("gate")
+    assert runner.repeating_completed_sweep() and runner.slot == 3
+    runner.confirm_automatically()
+    until("complete")
+
+    replacements = store.trials()[8:]
+    assert [r["replaces_trial_id"] for r in replacements] == [
+        originals[slot]["trial_id"] for slot in (0, 1, 3)
+    ]
+    assert not store.pending_repeats()
+    assert store.next_slot() == 8

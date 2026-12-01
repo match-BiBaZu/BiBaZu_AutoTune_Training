@@ -38,7 +38,8 @@ def run_training_jobs(dataset, names, directory, progress):
     cpu_count = getattr(os, "process_cpu_count", os.cpu_count)()
     results = {}
     with ProcessPoolExecutor(
-        max_workers=min(2, cpu_count or 1), mp_context=multiprocessing.get_context("spawn")
+        max_workers=min(6, len(names), cpu_count or 1),
+        mp_context=multiprocessing.get_context("spawn"),
     ) as pool:
         jobs = {
             pool.submit(train_and_save, dataset, name, directory, model_kind=model_kind): model_kind

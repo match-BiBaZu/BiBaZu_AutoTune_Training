@@ -4,6 +4,7 @@ import hashlib
 import shutil
 import time
 from dataclasses import replace
+from datetime import datetime, timezone
 
 import pytest
 from bibazu_autotune.profiles import empty_parameters
@@ -67,6 +68,39 @@ def samples(final=90, *, direction=1):
         }
         for index, angle in enumerate(angles)
     ]
+
+
+def test_campaign_name_uses_stl_local_time_and_target_angle(plan_assets, tmp_path, monkeypatch):
+    plan, assets = plan_assets
+    mesh = assets["mesh"].rename(tmp_path / "Äußerer Hebel (CAD).stl")
+    created_utc = datetime(2026, 12, 1, 14, 30, 45).astimezone(timezone.utc).isoformat()
+    monkeypatch.setattr("bibazu_autotune_training.storage.utc_now", lambda: created_utc)
+    plan = replace(plan, classification=replace(plan.classification, target_angle_deg=67.5))
+
+    first = CampaignStore.create(tmp_path / "runs", plan, assets={"mesh": mesh})
+    second = CampaignStore.create(tmp_path / "runs", plan, assets={"mesh": mesh})
+
+    assert first.directory.name == "Äußerer-Hebel-CAD_2026-12-01_14-30_67.5Grad"
+    assert second.directory.name == first.directory.name + "_2"
+    assert second.manifest["campaign_name"] == second.directory.name
+    assert first.manifest["created_utc"] == created_utc
+    assert first.campaign_id != second.campaign_id
+    first.verify_assets()
+    second.verify_assets()
+
+
+def test_campaign_name_preserves_roadmap_pose_order(plan_assets, tmp_path):
+    plan, assets = plan_assets
+    roadmap = tmp_path / "roadmap.json"
+    roadmap.write_text("{}", encoding="utf-8")
+    plan = replace(
+        plan, context={"part_name": "Roadmap part", "source_pose_id": 9, "target_pose_id": 2}
+    )
+
+    store = CampaignStore.create(tmp_path / "runs", plan, assets={**assets, "roadmap": roadmap})
+
+    assert store.directory.name.startswith("part_")
+    assert store.directory.name.endswith("_Pose-9-zu-2")
 
 
 def test_raster_visits_all_pairs_changing_only_one_axis(plan_assets):

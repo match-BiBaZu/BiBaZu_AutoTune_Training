@@ -101,7 +101,7 @@ class ExperimentRunner:
     def emit_progress(self):
         if not self.store:
             return
-        total = len(self.store.plan.points()) * self.store.plan.repetitions
+        total = self.total_slots()
         self.emit(
             "progress",
             {
@@ -114,6 +114,7 @@ class ExperimentRunner:
                 "can_skip": bool(self.record and self.record["slot"] == self.slot),
                 "sweep_slot": self.return_slot if self.repeat_active else self.slot,
                 "repeat_active": self.repeat_active,
+                "repeat_remaining": len(self.repeat_queue),
                 "pending_repeats": len(self.pending_repeat_slots),
             },
         )
@@ -314,20 +315,29 @@ class ExperimentRunner:
             else "gate"
         )
 
+    def total_slots(self):
+        return len(self.store.plan.points()) * self.store.plan.repetitions
+
     def finished(self):
-        return self.slot >= len(self.store.plan.points()) * self.store.plan.repetitions
+        return self.slot >= self.total_slots()
+
+    def repeating_completed_sweep(self):
+        return (
+            self.store is not None and self.repeat_active and self.return_slot >= self.total_slots()
+        )
 
     def repeat_uncertain(self):
         if self.state == "gate":
             self.refresh_reviews(self.store.directory)
+            self.change(self.state)
             return  # Ignore a stale button click after the series was resolved by review.
         if (
             self.state not in {"review_pending", "complete"}
             or self.operation
             or self.motor_operation
         ):
-            raise ApiFailure("Unsichere Versuche erst nach Abschluss der Reihe wiederholen.")
-        scope = self.repeat_scope
+            raise ApiFailure("Offene Versuche erst nach Abschluss der Reihe wiederholen.")
+        scope = None if self.finished() else self.repeat_scope
         self.refresh_reviews(self.store.directory)
         pending = [
             {"slot": slot, "trial_id": trial_id}
@@ -335,9 +345,11 @@ class ExperimentRunner:
             if scope is None or slot // self.store.plan.repetitions == scope
         ]
         if not pending:
+            self.change(self.state)
             return  # A review may have resolved the last task since the button was displayed.
+        self.repeat_scope = scope
         self.return_slot = self.store.next_slot()
-        self.repeat_queue = [{"slot": r["slot"], "trial_id": r["trial_id"]} for r in pending]
+        self.repeat_queue = pending
         self.repeat_active = True
         self.slot = self.repeat_queue[0]["slot"]
         self.replaces = self.repeat_queue[0]["trial_id"]
@@ -352,6 +364,7 @@ class ExperimentRunner:
         if self.state != "review_pending" or self.operation or self.motor_operation:
             raise ApiFailure("Laufende Reihe zuerst abschließen.")
         self.repeat_scope = None
+        self.pause_requested = False
         self.change("complete" if self.finished() else "gate")
 
     def advance(self):
@@ -463,19 +476,23 @@ class ExperimentRunner:
         parameters = self.store.plan.parameters_at(self.point(), enabled=False)
         self.apply(parameters, next_state)
 
+    def can_confirm_series(self):
+        return self.state in {"gate", "review_pending"} and not (
+            self.operation or self.motor_operation or self.finished()
+        )
+
+    def confirm_automatically(self):
+        if not (self.pause_requested or self.external_stop()) and self.can_confirm_series():
+            self.confirm()
+
     def confirm(self):
-        if (
-            self.state not in {"gate", "review_pending"}
-            or self.operation
-            or self.motor_operation
-            or self.finished()
-        ):
+        if not self.can_confirm_series():
             raise ApiFailure("Keine neue Reihe zur Freigabe bereit.")
         if self.repeat_active:
             old_point = self.point().index
             self.refresh_reviews(self.store.directory)
             if not self.repeat_active or self.point().index != old_point:
-                return  # A different parameter combination needs its own operator release.
+                return  # A different parameter combination needs a separate release.
         self.check_camera()
         if self.state == "review_pending":
             # Continue with the regular sweep, keeping unresolved attempts for later.
@@ -593,7 +610,9 @@ class ExperimentRunner:
             raise ApiFailure("Manueller Trigger nur bei scharfer Kamera im manuellen Modus.")
         self.vision.trigger(self.record["trial_id"])
 
-    def pause(self):
+    def pause(self, *, hold_review=False):
+        if hold_review and self.state == "review_pending":
+            self.pause_requested = True
         if self.state in {
             "disconnected",
             "connecting",
@@ -640,7 +659,7 @@ class ExperimentRunner:
         self.store.save_trial(self.record)
         self.refresh_pending_repeats()
         self.pause_requested = False
-        # Explicit skip keeps arrays disabled and requires a new operator release.
+        # Return through the series gate with arrays disabled.
         if self.repeat_active:
             self.repeat_queue.pop(0)
             self.prune_repeat_queue()
@@ -786,7 +805,7 @@ class ExperimentRunner:
                     "accepted" if self.record["evaluation"]["quality"] == "valid" else "uncertain"
                 )
                 self.store.save_trial(self.record)
-                if self.record["resolution"] == "uncertain":
+                if self.store.needs_repeat(self.record):
                     self.pending_repeat_slots[self.slot] = self.record["trial_id"]
                 else:
                     self.pending_repeat_slots.pop(self.slot, None)

@@ -69,13 +69,40 @@ def test_older_cameras_and_plans_still_work_with_lift_off(experiment, monkeypatc
     saved.pop("measure_belt_lift")
     saved.pop("belt_lift_threshold_px")
     saved.pop("measure_angular_velocity")
+    saved.pop("measure_shape_features")
     plan = ExperimentPlan.from_dict(saved)
     assert not plan.measure_belt_lift
     assert not plan.measure_angular_velocity
+    assert not plan.measure_shape_features
     assert plan.belt_lift_threshold_px == 3
     runner.check_capture_support(plan)
     with pytest.raises(ApiFailure, match="Abhebeerkennung"):
         runner.check_capture_support(replace(plan, measure_belt_lift=True))
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_shape_csv_respects_campaign_and_export_choice(
+    experiment, plan_assets, tmp_path, monkeypatch, enabled
+):
+    store = compact(experiment, plan_assets, tmp_path, measure_shape_features=enabled)
+    assert store.manifest["plan"]["measure_shape_features"] is enabled
+    calls = []
+
+    def measure(campaign):
+        calls.append(campaign.campaign_id)
+        return {"reference_volume_mm3": 24000.0}
+
+    monkeypatch.setattr("bibazu_autotune_training.dataset.campaign_shape_features", measure)
+    dataset = DatasetReader([store])
+    assert list(dataset.rows())
+    assert not calls
+    path = tmp_path / "shape.csv"
+    for override, expected in ((None, enabled), (False, False), (True, True)):
+        calls.clear()
+        assert dataset.export_csv(path, include_shape_features=override) == 2
+        header = path.read_text(encoding="utf-8-sig").splitlines()[0]
+        assert ("feature_shape_reference_volume_mm3" in header) is expected
+        assert calls == ([store.campaign_id] if expected else [])
 
 
 def test_velocity_follows_the_measured_range_in_review_and_export(

@@ -275,10 +275,14 @@ class ReviewPage(QWidget):
             button = QPushButton(title)
             button.clicked.connect(lambda checked=False, action=callback: action())
             actions.addWidget(button)
+        self.export_shape_features = QCheckBox("STL-Formmerkmale ins CSV")
+        self.export_shape_features.setEnabled(False)
+        actions.addWidget(self.export_shape_features)
         self.filter = QComboBox()
         self.filter.addItems(
             [
                 "Alle Versuche",
+                "Wiederholungen",
                 "Zu prüfen",
                 "Winkelwerte fehlen",
                 "Abweichung zur Automatik",
@@ -395,6 +399,8 @@ class ReviewPage(QWidget):
     def load(self, path):
         try:
             self.store = CampaignStore(path)
+            self.export_shape_features.setChecked(self.store.plan.measure_shape_features)
+            self.export_shape_features.setEnabled(True)
             self.path_label.setText(str(self.store.directory))
             self.refresh()
         except (OSError, ValueError, KeyError) as exc:
@@ -416,6 +422,7 @@ class ReviewPage(QWidget):
                 row
                 for row in rows
                 if wanted == "Alle Versuche"
+                or (wanted == "Wiederholungen" and row["replaces_trial_id"])
                 or (
                     wanted == "Zu prüfen"
                     and not row["excluded"]
@@ -431,6 +438,10 @@ class ReviewPage(QWidget):
             self.table.blockSignals(True)
             self.table.setRowCount(len(self.records))
             for index, row in enumerate(self.records):
+                replaces = row["replaces_trial_id"]
+                trial_text = row["trial_id"][:10]
+                if replaces:
+                    trial_text += " · Wiederholung"
                 checked_label = None
                 if row["excluded"]:
                     quality = "Ungültig"
@@ -443,7 +454,7 @@ class ReviewPage(QWidget):
                 else:
                     quality = "Zu prüfen"
                 values = [
-                    row["trial_id"][:10],
+                    trial_text,
                     f"{row['point_index'] + 1} / {row['repetition']}",
                     row["input_pressure_mbar"],
                     row["input_pulse_duration_ms"],
@@ -466,6 +477,10 @@ class ReviewPage(QWidget):
                 for column, value in enumerate(values):
                     item = QTableWidgetItem(str(value))
                     item.setToolTip(str(value))
+                    if column == 0 and replaces:
+                        item.setToolTip(f"{value}\nWiederholt Versuch {replaces[:10]}")
+                        item.setBackground(QColor("#dbeafe"))
+                        item.setForeground(QColor("#1e3a8a"))
                     if row["angle_review_required"]:
                         item.setBackground(QColor("#fee2e2"))
                         item.setForeground(QColor("#991b1b"))
@@ -846,7 +861,7 @@ class ReviewPage(QWidget):
             selected, accepted = QInputDialog.getItem(
                 self,
                 "Gespeicherte Versuche neu auswerten",
-                "Drehsinn für die automatische Neuauswertung wählen. "
+                "Drehsinn für die Neuauswertung und weitere Aufnahmen dieser Kampagne wählen. "
                 "Manuelle Prüfentscheidungen bleiben erhalten.",
                 options,
                 0 if direction == 1 else 1,
@@ -974,7 +989,9 @@ class ReviewPage(QWidget):
         )
         if path:
             try:
-                count = DatasetReader([self.store]).export_csv(path)
+                count = DatasetReader([self.store]).export_csv(
+                    path, include_shape_features=self.export_shape_features.isChecked()
+                )
                 self.details.setText(f"{count} Versuche exportiert; Ausschlussstatus enthalten.")
             except (OSError, ValueError, KeyError) as exc:
                 QMessageBox.warning(self, "Export", str(exc))

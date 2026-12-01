@@ -8,7 +8,9 @@ from pathlib import Path
 
 from .angular_velocity import MAX_FIELD, MEAN_FIELD
 from .review_angles import complete_angles
+from .shape_features import campaign_shape_features
 from .storage import CampaignStore
+from .workpiece_catalog import catalog_features
 
 
 def flatten_scalars(value, prefix="feature"):
@@ -30,7 +32,7 @@ class DatasetReader:
             item if isinstance(item, CampaignStore) else CampaignStore(item) for item in campaigns
         ]
 
-    def rows(self, *, include_excluded=False):
+    def rows(self, *, include_excluded=False, include_shape_features=False):
         for store in self.stores:
             plan = store.plan
             if plan.measure_belt_lift:
@@ -56,6 +58,7 @@ class DatasetReader:
             features.update(
                 flatten_scalars(
                     {
+                        "catalog": catalog_features(snapshot),
                         "mechanics": candidate.get("mechanics"),
                         "impact": candidate.get("impact"),
                         "oriented_center_m": candidate.get("center_m"),
@@ -63,6 +66,10 @@ class DatasetReader:
                     }
                 )
             )
+            if include_shape_features is True or (
+                include_shape_features is None and plan.measure_shape_features
+            ):
+                features.update(flatten_scalars(campaign_shape_features(store), "feature_shape"))
             for record in store.trials():
                 annotation = store.annotation(record["trial_id"])
                 evaluation = record.get("evaluation", {})
@@ -200,7 +207,7 @@ class DatasetReader:
             if row["label"] is not None and (row["quality"] == "valid" or row["reviewed"])
         ]
 
-    def export_csv(self, path, *, include_excluded=True):
+    def export_csv(self, path, *, include_excluded=True, include_shape_features=None):
         path = Path(path).resolve()
         if path.suffix.lower() != ".csv" or any(
             path.is_relative_to(store.directory / folder)
@@ -208,7 +215,11 @@ class DatasetReader:
             for folder in ("assets", "trials")
         ):
             raise ValueError("CSV außerhalb der Originaldaten-/Assetordner speichern.")
-        rows = list(self.rows(include_excluded=include_excluded))
+        rows = list(
+            self.rows(
+                include_excluded=include_excluded, include_shape_features=include_shape_features
+            )
+        )
         fields = sorted({key for row in rows for key in row}) or ["campaign_id", "trial_id"]
         with open(path, "w", encoding="utf-8-sig", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=fields)

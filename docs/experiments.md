@@ -71,7 +71,7 @@ danach die nächste Impulsdauer und Druck absteigend. Zwischen zwei Kombinatione
 der Kombinationen, Wiederholungen und Versuche.
 
 Vorgaben: fünf Wiederholungen, 100 mbar Druckschritt, 10 ms Dauerschritt,
-fünf Sekunden Einschwingzeit, 60 Sekunden Aufnahmezeitlimit. Alle sind einstellbar.
+zwei Sekunden Einschwingzeit, 60 Sekunden Aufnahmezeitlimit. Alle sind einstellbar.
 Ein noch mit 0/0 belegter Druckbereich wird bei Kandidatenübernahme mit dessen
 SPS-Sollwert vorbelegt. Bereits eingestellte Druck- und Impulsbereiche bleiben
 erhalten. Zulässig sind 0–6000 mbar und 1–500 ms. Der Druck ist der SPS-Sollwert,
@@ -96,9 +96,10 @@ Bestätigung werden Aufnahmen gespeichert und zur Prüfung markiert.
 2. Den realen Aufbau und das Raster bestätigen, den Ausgabeordner wählen und
    **Kampagne anlegen**. Die Versuchsarrays werden deaktiviert.
 3. Unter **Durchführung → Reihe starten** die erste Kombination freigeben.
-   Dies ist auch vor jeder weiteren Kombination erforderlich. Die Leertaste
-   funktioniert auf der Durchführungsseite; Texteingaben und Tastenwiederholungen
-   geben keine zusätzliche Reihe frei.
+   Standardmäßig braucht jede Kombination eine Freigabe. Auf der Durchführungsseite
+   geht das auch per **Leertaste**. Dort startet **Reihen automatisch freigeben**
+   die erste und alle folgenden Reihen automatisch. Der Kampagnenzähler zeigt
+   die erledigten und geplanten regulären Versuche an, zum Beispiel `55/150`.
 4. Die Parameter werden übertragen, zurückgelesen und die eingestellte
    Einschwingzeit abgewartet. Danach zeigt **BEREIT** die scharfe Kamera an.
 5. Das Band ausdrücklich über **Band starten** bedienen und das Bauteil in
@@ -109,11 +110,14 @@ Bestätigung werden Aufnahmen gespeichert und zur Prüfung markiert.
 
 Neue Kampagnen verwenden unter **Kamera und Kampagne → Durchlauferkennung**
 standardmäßig **Bauteil im Bild · ohne Hardwaretrigger**. Die Kamera zeichnet
-damit auch Durchläufe ohne Drehbewegung auf: bestätigtes Bauteil startet die Aufnahme,
-ein wieder freier Messbereich beendet sie nach der Ruhezeit. Die aktuelle
+damit auch Durchläufe ohne Drehbewegung auf. Ein bestätigtes Bauteil startet die
+Aufnahme. Sie endet nach der Ruhezeit bei freiem Messbereich oder unmittelbar
+vor einem eindeutigen Positionssprung vom Auslauf zum Einlauf. Die aktuelle
 Kamera-GUI muss diese API-Erweiterung unterstützen und nach einem Update neu
 gestartet werden. Nach jedem Versuch wird ihre vorherige Aufnahmekonfiguration
-wiederhergestellt. Der Messbereich muss zwischen zwei Bauteilen frei sein.
+wiederhergestellt. Ist beim Scharfschalten bereits ein Bauteil sichtbar, wartet
+die Kamera auf mindestens 50 ms freies Bild. Das nächste Teil erst zuführen,
+wenn **BEREIT** angezeigt wird und der Messbereich frei ist.
 
 **Bauteilbestätigung** verlangt bei neuen Kampagnen standardmäßig 100 ms
 (einstellbar 50–500 ms) mit mindestens drei aufeinanderfolgenden, gültigen Bildern:
@@ -151,7 +155,8 @@ Archivierung ihren gesamten Kampagnenordner löschen oder nur pausieren.
 Beim endgültigen Abbruch wird die Sitzung beendet und der SPS-Bandstopp angefordert.
 Der Dialog nennt den genauen Datenordner; die Vorgabe erhält die Daten.
 Originalaufnahmen im Kamera-Repo und andere Kampagnen werden nicht gelöscht.
-Gelöscht werden nur Kampagnenordner, deren Name ihrer gespeicherten UUID entspricht;
+Zum Löschen muss der Ordnername mit dem in `campaign.json` gespeicherten Namen
+übereinstimmen. Bei älteren Kampagnen dient die UUID als Ordnername.
 Verknüpfungen innerhalb eines Ordners verhindern das Löschen.
 
 Die Klassifizierung orientiert sich an der erreichten Enddrehung, nicht am
@@ -196,7 +201,8 @@ nach dem Verlassen des Bildes bleibt der Versuch prüfpflichtig.
 
 Mit **Automatik neu auswerten …** unter **Daten prüfen** lassen sich gespeicherte
 Versuche mit der neuen Regel und einem gewählten Kameradrehsinn auswerten.
-Die automatische Neuauswertung wird in einer separaten Datei gespeichert.
+Die automatische Neuauswertung wird in einer separaten Datei gespeichert. Der
+gewählte Drehsinn gilt auch für weitere Aufnahmen derselben Kampagne.
 Der Filter **Abweichung zur Automatik** zeigt abweichende manuelle Entscheidungen.
 
 Ein Abbruch mit `memory_limit` kann trotz unverändertem Kamera-Fehlerstatus
@@ -215,37 +221,49 @@ Kamera-Abbruchgründe und manuelle Prüfentscheidungen bleiben erhalten.
 
 Unsichere Winkelauswertung, fehlende stabile Abschnitte und unvollständige
 Kameraaufnahmen werden mit Grund gespeichert und zur Wiederholung vorgemerkt.
+Manuell als **Ungültig** markierte sowie übersprungene Versuchsplätze sind
+ebenfalls offen. Eine gültige automatische oder manuelle Einstufung der letzten
+Auswertung füllt den Versuchsplatz unabhängig vom Flip-Ergebnis.
 **Die laufende Versuchsreihe wird dadurch nicht pausiert:** Sie führt zunächst
 alle eingestellten Wiederholungen ihrer Druck-/Impulsdauer-Kombination aus.
 Innerhalb derselben Reihe folgt die nächste Bauteilfreigabe direkt nach dem
 Speichern und erneuten Scharfschalten der Kamera. Die Druck-Einschwingzeit
 beginnt erst bei der nächsten bestätigten Kombination erneut.
 
-Unter **Kamera und Kampagne → Unsichere Versuche wiederholen** wählt man:
+Unter **Kamera und Kampagne → Wiederholung offener Versuche** wählt man:
 
 - **Am Kampagnenende gesammelt anbieten** (Vorgabe): Jede reguläre Reihe lässt
   sich per **Reihe starten** oder **Leertaste** freigeben. Nach der letzten Reihe
-  startet **Unsichere Versuche wiederholen** die gesammelte Wiederholungsrunde.
-- **Nach jeder Versuchsreihe anbieten**: Unsichere Versuche können sofort
+  startet **Wiederholungsrunde → Offene Versuche wiederholen** die Sammelrunde.
+- **Nach jeder Versuchsreihe anbieten**: Offene Versuche können sofort
   wiederholt werden. **Nächste Reihe starten** oder **Leertaste** gibt die
   nächste Kombination direkt frei und verschiebt die offenen Versuche ans Ende.
+  Bei automatischer Reihenfreigabe geschieht das automatisch, solange weitere
+  reguläre Reihen geplant sind.
 
 **Vorerst ohne Wiederholung weiter** verschiebt die Wiederholung. Am Ende bleibt
-der Wiederholungsbutton verfügbar. Jede Wiederholungsrunde arbeitet die zu Beginn
-vorgemerkten Versuche genau einmal ab. Erneut unsichere Ergebnisse bleiben offen
-und können anschließend nochmals wiederholt werden; es gibt keine automatische
-Endlosschleife. Beim Wechsel zu einer anderen Druck-/Impulsdauer-Kombination
-bleibt die ausdrückliche Reihenfreigabe erforderlich. Offene Aufgaben und eine
-begonnene Wiederholungsrunde werden für die Wiederaufnahme gespeichert.
+der Wiederholungsbutton verfügbar. Ein Klick am Kampagnenende fährt die offenen
+Plätze in Rasterreihenfolge nacheinander ab. Vor jeder neuen Druck-/Impulsdauer-
+Kombination wartet die Anlage die eingestellte Einschwingzeit ab. Weitere
+Versuche derselben Kombination werden direkt aufeinanderfolgend aufgenommen.
+Jede Runde bearbeitet die zu Beginn offenen Plätze einmal. Erneut ungültige
+Versuche bleiben für eine weitere Runde offen. Die Seite **Wiederholungsrunde**
+zeigt gültige und offene Versuchsplätze, die verbleibenden Aufträge dieser Runde
+und die aktuelle Kombination mit Livekurve an.
+**Mit Kampagne verbinden** öffnet dort eine gespeicherte Kampagne und verbindet
+bei Bedarf SPS und Kamera.
 
 Wiederholungen bekommen neue Kennungen und verweisen über `replaces_trial_id`
 auf die ursprüngliche Aufnahme; Rohdaten und alte Bewertungen bleiben erhalten.
+Unter **Daten prüfen** trägt ihre Versuchskennung den Zusatz **Wiederholung**.
+Der Hinweis am Eintrag nennt den vorherigen Versuch. Der Filter **Wiederholungen**
+zeigt diese Aufnahmen gesammelt.
 Eine manuelle Pause oder ein Verbindungs-, SPS- oder Speicherfehler unterbricht
 weiterhin den Ablauf. Nach einer manuellen Pause startet **Versuch wiederholen**
-den betroffenen Einzelversuch erneut; **Ohne Ersatz fortsetzen** markiert ihn als
-übersprungen.
+den betroffenen Einzelversuch erneut. **Ohne Ersatz fortsetzen** lässt den Platz
+für eine spätere Wiederholungsrunde offen.
 Nach Verbindungsverlust erneut verbinden und **Kampagne wiederaufnehmen** wählen;
-ohne erneute Reihenfreigabe beginnt keine Aufnahme.
+eine begonnene Sammelrunde wird ab dem nächsten offenen Auftrag fortgesetzt.
 
 ## 4. Speicherung und Datenprüfung
 
@@ -265,8 +283,13 @@ Es erfolgt kein automatischer Rückfall auf große Rohbilddateien. Die Anzeige z
 freien Speicher und eine ungefähre Kampagnengröße. Unter 1 GiB freiem Speicher
 wird kein weiterer Versuch gestartet; es werden keine Daten automatisch gelöscht.
 
-Standard: `data/experiments/<campaign_id>/`. Ein Kampagnenordner kann vollständig
-verschoben werden; interne Referenzen bleiben relativ.
+Neue Kampagnenordner unter `data/experiments/` erhalten automatisch einen Namen
+aus dem STL-Dateinamen, dem lokalen Datum mit Uhrzeit auf die Minute und dem
+Übergang, etwa `Kipphebel_2026-12-01_14-30_Pose-2-zu-5`. Bei manuellen Übergängen
+steht dort der Betrag des geplanten Drehwinkels, etwa
+`Kipphebel_2026-12-01_14-30_90Grad`. Bei Namensgleichheit wird `_2`, `_3` usw.
+angehängt. Ein Kampagnenordner kann vollständig verschoben werden. Interne
+Referenzen bleiben relativ.
 
 ```text
 campaign.json                Versionierter Plan, Metadaten, SI-Geometrie, Modellstand
@@ -468,6 +491,55 @@ Ausschluss-/Prüfstatus. `input_*` bezeichnet Versuchsparameter, `feature_*`
 geometrische und Modellmerkmale, `outcome_*` gemessene Ergebnisse. Kennungen und
 Gruppenschlüssel verbinden Export und Originaldaten. Ein fehlender Messwert
 wird nicht durch eine Nullmessung ersetzt.
+
+Unter **Versuche aufnehmen → Zusatzfunktionen → STL-Formauswertung** lässt sich
+die Auswertung für neue Kampagnen einschalten. Die Vorgabe ist aus. Unter
+**Daten prüfen** lässt sich **STL-Formmerkmale ins CSV** für den aktuellen Export
+umschalten. Das funktioniert auch bei älteren Kampagnen. Bei ausgeschalteter
+Auswertung entfallen Berechnung und Spalten `feature_shape_*`.
+
+Ist die Auswertung eingeschaltet, berechnet der Export für geschlossene
+STL-Modelle einheitlich `feature_shape_*`.
+Die Auswertung verwendet die archivierte Geometrie und passt einen Referenzkörper
+aus einem typischen, entlang einer Achse verlängerten Querschnitt an. Bei
+abgestuften, stark unregelmäßigen oder durchgehend veränderten Formen kann diese
+geometrische Schätzung vom konstruktiven Grundkörper abweichen.
+
+- `removed_volume_mm3` misst fehlendes Material innerhalb der Referenz.
+  `added_volume_mm3` misst Material außerhalb der Referenz. Die
+  `*_volume_fraction`-Werte beziehen sich jeweils auf deren Volumen.
+- `*_axis_min_mm` gibt den kleinsten Abstand zur Kippachsgeraden an.
+  `*_axis_rms_mm` gibt den quadratischen Mittelwert der Abstände über das gesamte
+  jeweilige Abweichungsvolumen an. Bezug ist die gewählte Kippkante der Startpose.
+  Bei null Abweichungsvolumen oder fehlender Achse bleiben die Abstände leer.
+- `reference_iou` ist das Verhältnis von Schnittvolumen zu Vereinigungsvolumen
+  des Bauteils und der Referenz. `1` bedeutet vollständige Übereinstimmung.
+  Bei fehlender oder nicht auswertbarer STL ist `status` auf `unavailable` gesetzt.
+
+Für die 39 bekannten Werkstücke aus dem BiBaZu-Katalog ergänzt der Export
+`feature_catalog_*`. Die Zuordnung verwendet den SHA-256 der STL und die Einheit
+Millimeter. Sie gilt beim Export auch für bestehende Kampagnen. Bei unbekannter
+Geometrie bleiben die Felder leer.
+
+- `id`, `base_section`, `base_width_mm`, `base_depth_mm`, `base_height_mm` und
+  `base_volume_mm3` beschreiben den nominalen Grundkörper. Die Abmessungen beziehen
+  sich auf den Grundkörper im CAD und sind unabhängig von der Versuchspose.
+- `feature_position` übernimmt die Katalogkennung `internal` für `i` bzw.
+  `external` für `a`.
+- `removed_volume_mm3` misst den Teil des Grundkörpers, der im STEP-Modell fehlt.
+  `added_volume_mm3` misst den Teil des STEP-Modells außerhalb des Grundkörpers.
+  Die beiden `*_volume_fraction`-Felder beziehen sich jeweils auf das Volumen des
+  nominalen Grundkörpers.
+- `max_axial_overhang_mm` ist der größte Überstand über eine der sechs Seiten der
+  achsenparallelen CAD-Umgrenzung des Grundkörpers. Material außerhalb eines
+  runden oder dreieckigen Grundkörpers kann innerhalb dieser Umgrenzung liegen.
+
+Die Werte stammen aus den gepaarten STL-/STEP-Dateien des Workpiece Catalog in
+`Dashas_drop_sim/Workpieces_STL_STEP`. Mit
+`python tools/build_workpiece_catalog.py <Katalogordner>` lässt sich die Tabelle
+in einer Python-Umgebung mit `cadquery-ocp` neu berechnen. Die Trainingsanwendung
+liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
+`physics-v1` sind im nächsten Abschnitt beschrieben.
 
 ## 5. Flipklassifikatoren trainieren
 

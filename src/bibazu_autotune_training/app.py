@@ -63,7 +63,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .models import DEFAULT_REPEAT_TIMING, ClassificationConfig, ExperimentPlan, SweepRange
+from .models import (
+    DEFAULT_REPEAT_TIMING,
+    DEFAULT_SETTLING_SECONDS,
+    ClassificationConfig,
+    ExperimentPlan,
+    SweepRange,
+)
 from .paths import default_output_directory, repository_root
 from .review import AngleCurve, ReviewPage
 from .runner import ExperimentRunner
@@ -86,7 +92,7 @@ STATES = {
     "paused": "Pausiert · Versuch prüfen",
     "complete": "Kampagne abgeschlossen · Arrays aus",
     "stopping": "Bandstopp läuft · Parameterübertragung wartet …",
-    "review_pending": "Reihe beendet · unsichere Versuche zur Wiederholung vorgemerkt",
+    "review_pending": "Reihe beendet · offene Versuche zur Wiederholung vorgemerkt",
 }
 
 
@@ -106,6 +112,22 @@ def button(layout, title, callback):
     return widget
 
 
+def add_metrics(layout, *metrics):
+    row = QHBoxLayout()
+    for caption, value in metrics:
+        column = QVBoxLayout()
+        column.setSpacing(2)
+        column.addWidget(QLabel(caption), alignment=Qt.AlignmentFlag.AlignHCenter)
+        font = value.font()
+        font.setPointSize(24)
+        font.setBold(True)
+        value.setFont(font)
+        value.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        column.addWidget(value)
+        row.addLayout(column, 1)
+    layout.addLayout(row)
+
+
 class AcquisitionWorker(QThread):
     event = pyqtSignal(str, object)
 
@@ -115,6 +137,7 @@ class AcquisitionWorker(QThread):
         self.commands = queue.PriorityQueue()
         self.sequence = itertools.count()
         self.cancel = threading.Event()
+        self.automatic_series = threading.Event()
         self.external_stop = threading.Event()
         self.stopping = threading.Event()
         self.generation = 0
@@ -128,6 +151,12 @@ class AcquisitionWorker(QThread):
     def request_pause(self):
         self.generation += 1
         self.cancel.set()
+
+    def set_automatic_series(self, enabled):
+        if enabled:
+            self.automatic_series.set()
+        else:
+            self.automatic_series.clear()
 
     def run(self):
         pressure = vision = runner = None
@@ -156,7 +185,7 @@ class AcquisitionWorker(QThread):
                 try:
                     if self.cancel.is_set():
                         self.cancel.clear()
-                        runner.pause()
+                        runner.pause(hold_review=self.automatic_series.is_set())
                     if self.stopping.is_set():
                         if closing_started is None:
                             closing_started = time.monotonic()
@@ -184,6 +213,9 @@ class AcquisitionWorker(QThread):
                         elif name == "end_campaign":
                             ending = arguments
                             runner.pause()
+                        elif name == "confirm" and not runner.can_confirm_series():
+                            # The series may already have started automatically.
+                            self.event.emit("confirm_unavailable", None)
                         else:
                             getattr(runner, name)(*arguments)
                     runner.tick()
@@ -212,6 +244,14 @@ class AcquisitionWorker(QThread):
                     }:
                         runner.release()
                         releasing = False
+                    if (
+                        (self.automatic_series.is_set() or runner.repeating_completed_sweep())
+                        and self.commands.empty()
+                        and not (
+                            self.cancel.is_set() or self.stopping.is_set() or ending or releasing
+                        )
+                    ):
+                        runner.confirm_automatically()
                     self.session_id = pressure.session_id
                 except Exception as exc:
                     ending = None
@@ -273,6 +313,7 @@ class TrainingWindow(QMainWindow):
         self.capture_mode = None
         self.candidate = None
         self.campaign_path = None
+        self.campaign_to_resume = None
         self.roadmap_path = None
         self.closing = False
         self.band_worker = None
@@ -309,9 +350,9 @@ class TrainingWindow(QMainWindow):
         self.storage_label = QLabel("Speicher: kompakte Prüfvideos · Mindestreserve 1 GiB")
         layout.addWidget(self.storage_label)
         layout.addWidget(self.pages, 1)
-        acquisition = QWidget()
-        self.pages.addTab(acquisition, "Versuche aufnehmen")
-        acq = QVBoxLayout(acquisition)
+        self.acquisition_page = QWidget()
+        self.pages.addTab(self.acquisition_page, "Versuche aufnehmen")
+        acq = QVBoxLayout(self.acquisition_page)
         self.setup = QTabWidget()
         acq.addWidget(self.setup, 1)
         first_page = QSplitter(Qt.Orientation.Horizontal)
@@ -367,7 +408,7 @@ class TrainingWindow(QMainWindow):
         self.presence_confirm_ms = spin(50, 500, 100)
         self.presence_confirm_ms.setSuffix(" ms")
         self.presence_confirm_ms.setToolTip(
-            "Aufnahme erst nach durchgehend gültiger, vollständig sichtbarer Geometrie starten."
+            "Nach freiem Kamerabild vollständig sichtbare Bauteilgeometrie bestätigen."
         )
         form.addRow("Bauteilbestätigung", self.presence_confirm_ms)
         self.capture_start_mode.currentIndexChanged.connect(
@@ -381,7 +422,7 @@ class TrainingWindow(QMainWindow):
         self.uncertain_repeat_timing.setCurrentIndex(
             self.uncertain_repeat_timing.findData(DEFAULT_REPEAT_TIMING)
         )
-        form.addRow("Unsichere Versuche wiederholen", self.uncertain_repeat_timing)
+        form.addRow("Wiederholung offener Versuche", self.uncertain_repeat_timing)
         ranges = QWidget()
         grid = QGridLayout(ranges)
         for column, title in enumerate(("", "Minimum", "Maximum", "Schrittweite")):
@@ -422,7 +463,7 @@ class TrainingWindow(QMainWindow):
         self.reference_status = QLabel("Zuerst einen berechneten Kandidaten festlegen.")
         self.reference_status.setWordWrap(True)
         raster_form.addRow(self.reference_status)
-        self.settling = spin(0, 3600, 5, decimals=1)
+        self.settling = spin(0, 3600, DEFAULT_SETTLING_SECONDS, decimals=1)
         form.addRow("Einschwingzeit nach Parameterwechsel [s]", self.settling)
         self.timeout = spin(1, 3600, 60)
         form.addRow("Zeitlimit je Aufnahme [s]", self.timeout)
@@ -488,6 +529,17 @@ class TrainingWindow(QMainWindow):
         velocity_hint.setWordWrap(True)
         velocity_form.addRow(velocity_hint)
         extras_layout.addWidget(velocity_group)
+        shape_group = QGroupBox("STL-Formauswertung")
+        shape_form = QFormLayout(shape_group)
+        self.measure_shape_features = QCheckBox("STL-Formmerkmale exportieren")
+        shape_form.addRow(self.measure_shape_features)
+        shape_hint = QLabel(
+            "Berechnet Aussparungen, Vorsprünge und ihren Abstand zur Kippachse beim CSV-Export. "
+            "Diese Einstellung ist die Exportvorgabe für die neue Kampagne."
+        )
+        shape_hint.setWordWrap(True)
+        shape_form.addRow(shape_hint)
+        extras_layout.addWidget(shape_group)
         extras_layout.addStretch()
         self.run_page = QWidget()
         self.setup.addTab(self.run_page, "3 · Durchführung")
@@ -495,26 +547,20 @@ class TrainingWindow(QMainWindow):
         self.progress = QLabel("Noch keine Kampagne angelegt.")
         self.progress.setWordWrap(True)
         run.addWidget(self.progress)
-        metrics = QHBoxLayout()
         self.run_pressure = QLabel("—")
         self.run_pulse_duration = QLabel("—")
         self.run_repetition = QLabel("—")
-        for caption, value in (
+        self.run_campaign_progress = QLabel("—")
+        self.run_campaign_progress.setToolTip(
+            "Reguläre Versuche, einschließlich unsicherer und übersprungener Versuche."
+        )
+        add_metrics(
+            run,
             ("Druck (SPS)", self.run_pressure),
             ("Impulsdauer", self.run_pulse_duration),
             ("Versuch in der Reihe", self.run_repetition),
-        ):
-            column = QVBoxLayout()
-            column.setSpacing(2)
-            column.addWidget(QLabel(caption), alignment=Qt.AlignmentFlag.AlignHCenter)
-            font = value.font()
-            font.setPointSize(24)
-            font.setBold(True)
-            value.setFont(font)
-            value.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            column.addWidget(value)
-            metrics.addLayout(column, 1)
-        run.addLayout(metrics)
+            ("Kampagne · erledigt / geplant", self.run_campaign_progress),
+        )
         self.capture_info = QLabel(
             "Gespeicherte Versuchsdatensätze: 0 · Livekurve ist keine Aufnahme"
         )
@@ -533,23 +579,13 @@ class TrainingWindow(QMainWindow):
         run.addLayout(run_poses)
         actions = QHBoxLayout()
         self.confirm_button = button(actions, "Reihe starten [Leertaste]", self.confirm_series)
-        self.pause_button = button(actions, "Pause / Aufnahme abbrechen", self.pause)
-        self.retry_button = button(actions, "Versuch wiederholen", lambda: self.send("retry"))
-        self.skip_button = button(actions, "Ohne Ersatz fortsetzen", lambda: self.send("skip"))
-        self.trigger_button = button(
-            actions, "Manueller Kameratrigger", lambda: self.worker.submit("trigger")
+        self.automatic_series = QCheckBox("Reihen automatisch freigeben")
+        self.automatic_series.setToolTip("Die erste und alle folgenden Reihen automatisch starten.")
+        actions.addWidget(self.automatic_series)
+        self.pause_button, self.retry_button, self.skip_button, self.trigger_button = (
+            self.capture_actions(actions)
         )
         run.addLayout(actions)
-        repeats = QHBoxLayout()
-        self.repeat_uncertain_button = button(
-            repeats, "Unsichere Versuche wiederholen", lambda: self.send("repeat_uncertain")
-        )
-        self.defer_uncertain_button = button(
-            repeats, "Vorerst ohne Wiederholung weiter", lambda: self.send("defer_uncertain")
-        )
-        self.repeat_info = QLabel("Unsichere Versuche: 0")
-        repeats.addWidget(self.repeat_info)
-        run.addLayout(repeats)
         resume = QHBoxLayout()
         self.resume_button = button(resume, "Kampagne wiederaufnehmen", self.resume_campaign)
         self.end_campaign_button = button(
@@ -568,6 +604,7 @@ class TrainingWindow(QMainWindow):
         )
         self.review.review_changed.connect(lambda path: self.worker.submit("refresh_reviews", path))
         self.pages.addTab(self.review, "Daten prüfen")
+        self.build_repeat_page()
         self.training = TrainingPage(
             lambda: self.review.store.directory if self.review.store else None,
             self.output.text,
@@ -582,6 +619,7 @@ class TrainingWindow(QMainWindow):
         self.settings.status_changed.connect(self.statusBar().showMessage)
         self.editor.parameters_changed.connect(self.settings.refresh_status)
         self.worker = AcquisitionWorker(pressure_url, vision_url, demo=demo)
+        self.automatic_series.toggled.connect(self.worker.set_automatic_series)
         self.worker.event.connect(self.handle_event)
         self.worker.finished.connect(self.finish_close)
         self.worker.start()
@@ -590,13 +628,74 @@ class TrainingWindow(QMainWindow):
         self.update_raster()
         self.controls()
 
+    def capture_actions(self, layout):
+        return (
+            button(layout, "Pause / Aufnahme abbrechen", self.pause),
+            button(layout, "Versuch wiederholen", lambda: self.send("retry")),
+            button(layout, "Ohne Ersatz fortsetzen", lambda: self.send("skip")),
+            button(layout, "Manueller Kameratrigger", lambda: self.worker.submit("trigger")),
+        )
+
+    def build_repeat_page(self):
+        self.repeat_active = False
+        self.pending_repeats = 0
+        self.repeat_page = QWidget()
+        self.pages.addTab(self.repeat_page, "Wiederholungsrunde")
+        page = QVBoxLayout(self.repeat_page)
+        navigation = QHBoxLayout()
+        self.repeat_campaign = QLabel("Keine Kampagne geladen.")
+        self.repeat_campaign.setWordWrap(True)
+        navigation.addWidget(self.repeat_campaign, 1)
+        button(navigation, "Zur Durchführung", self.open_run)
+        button(navigation, "In Datenprüfung öffnen", self.open_review)
+        page.addLayout(navigation)
+        self.repeat_valid = QLabel("—")
+        self.repeat_pending = QLabel("—")
+        self.repeat_remaining = QLabel("—")
+        add_metrics(
+            page,
+            ("Gültige Versuchsplätze", self.repeat_valid),
+            ("Offene Wiederholungen", self.repeat_pending),
+            ("Noch in dieser Runde", self.repeat_remaining),
+        )
+        round_actions = QHBoxLayout()
+        self.repeat_uncertain_button = button(
+            round_actions, "Offene Versuche wiederholen", lambda: self.send("repeat_uncertain")
+        )
+        self.defer_uncertain_button = button(
+            round_actions, "Vorerst ohne Wiederholung weiter", lambda: self.send("defer_uncertain")
+        )
+        self.repeat_resume_button = button(
+            round_actions,
+            "Mit Kampagne verbinden",
+            lambda: self.resume_campaign(connect_if_needed=True),
+        )
+        self.repeat_resume_button.setToolTip(
+            "Gespeicherte Kampagne auswählen und bei Bedarf SPS und Kamera verbinden."
+        )
+        page.addLayout(round_actions)
+        self.repeat_combination = QLabel()
+        self.repeat_combination.setWordWrap(True)
+        page.addWidget(self.repeat_combination)
+        capture_actions = QHBoxLayout()
+        self.repeat_pause, self.repeat_retry, self.repeat_skip, self.repeat_trigger = (
+            self.capture_actions(capture_actions)
+        )
+        page.addLayout(capture_actions)
+        self.repeat_curve = AngleCurve()
+        page.addWidget(self.repeat_curve, 1)
+        self.repeat_log = QTextBrowser()
+        self.repeat_log.document().setMaximumBlockCount(300)
+        page.addWidget(self.repeat_log, 1)
+
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Space:
             focus = QApplication.focusWidget()
             if (
                 self.isActiveWindow()
                 and (self.state == "gate" or self.can_continue_review_pending)
-                and (self.pages.currentIndex() == 0 and self.setup.currentWidget() == self.run_page)
+                and self.pages.currentWidget() == self.acquisition_page
+                and self.setup.currentWidget() == self.run_page
                 and not isinstance(
                     focus, (QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QCheckBox)
                 )
@@ -617,12 +716,14 @@ class TrainingWindow(QMainWindow):
         self.worker.submit(name, *arguments)
 
     def release_session(self):
+        self.campaign_to_resume = None
         self.worker.request_pause()
         self.worker.submit("release")
 
     def pause(self):
         self.worker.request_pause()
         self.pause_button.setEnabled(False)
+        self.repeat_pause.setEnabled(False)
 
     def start_band(self):
         if not self.motor_pending:
@@ -638,7 +739,7 @@ class TrainingWindow(QMainWindow):
             self.worker.submit("band_stop")
         elif self.worker.session_id and not (self.band_worker and self.band_worker.isRunning()):
             self.band_worker = BandStopWorker(self.pressure_url, self.worker.session_id)
-            self.band_worker.completed.connect(self.log.append)
+            self.band_worker.completed.connect(self.log_message)
             self.band_worker.finished.connect(self.worker.external_stop.clear)
             self.band_worker.finished.connect(self.finish_close)
             self.band_worker.start()
@@ -743,7 +844,7 @@ class TrainingWindow(QMainWindow):
                 preview.setText(caption + ": " + str(exc))
 
     def end_campaign_dialog(self):
-        if not self.campaign_path or self.command_pending:
+        if not self.campaign_path or self.command_pending or self.campaign_to_resume:
             return
         self.worker.request_pause()
         dialog = QMessageBox(self)
@@ -1035,6 +1136,7 @@ class TrainingWindow(QMainWindow):
             measure_belt_lift=self.measure_belt_lift.isChecked(),
             belt_lift_threshold_px=self.belt_lift_threshold.value(),
             measure_angular_velocity=self.measure_angular_velocity.isChecked(),
+            measure_shape_features=self.measure_shape_features.isChecked(),
             snapshot={
                 "mesh_sha256": analysis.sha256,
                 "import_unit": analysis.unit,
@@ -1060,13 +1162,27 @@ class TrainingWindow(QMainWindow):
                     assets["roadmap_consumer"] = str(sidecar)
             self.create_button.setEnabled(False)
             self.send("create", self.output.text(), plan, assets, software_metadata())
-            self.setup.setCurrentWidget(self.run_page)
+            self.open_run()
 
         self.guarded(create)
 
-    def resume_campaign(self):
-        path = QFileDialog.getExistingDirectory(self, "Kampagne zur Wiederaufnahme auswählen")
-        if path:
+    def resume_campaign(self, *, connect_if_needed=False):
+        directory = ""
+        if connect_if_needed:
+            directory = (
+                str(self.review.store.directory)
+                if self.review.store
+                else self.campaign_path or self.output.text()
+            )
+        path = QFileDialog.getExistingDirectory(
+            self, "Kampagne zur Wiederaufnahme auswählen", directory
+        )
+        if not path or self.closing or self.command_pending:
+            return
+        if connect_if_needed and self.state == "disconnected":
+            self.campaign_to_resume = path
+            self.connect_services()
+        elif self.state in {"ready", "complete"}:
             self.send("resume", path)
 
     def confirm_series(self):
@@ -1085,6 +1201,14 @@ class TrainingWindow(QMainWindow):
         if self.campaign_path:
             self.review.load(self.campaign_path)
         self.pages.setCurrentWidget(self.review)
+
+    def open_run(self):
+        self.pages.setCurrentWidget(self.acquisition_page)
+        self.setup.setCurrentWidget(self.run_page)
+
+    def log_message(self, message):
+        self.log.append(message)
+        self.repeat_log.append(message)
 
     def guarded(self, action):
         try:
@@ -1105,16 +1229,30 @@ class TrainingWindow(QMainWindow):
                 and self.capture_mode == "presence"
                 and getattr(self, "capture_guard", None)
             ):
-                self.status.setText("BEREIT · warte auf bestätigtes Bauteil")
+                self.status.setText("BEREIT · nach freiem Kamerabild nächstes Bauteil zuführen")
+            if value == "ready" and self.campaign_to_resume:
+                path, self.campaign_to_resume = self.campaign_to_resume, None
+                self.send("resume", path)
+            elif value == "disconnected":
+                self.campaign_to_resume = None
         elif name == "progress":
             self.can_skip = value["can_skip"]
-            self.can_continue_review_pending = (
-                self.state == "review_pending" and value["sweep_slot"] < value["total"]
-            )
-            if self.state == "review_pending" and not self.can_continue_review_pending:
-                self.status.setText("Reguläre Reihen abgeschlossen · offene Versuche wiederholen")
+            completed, total = value["sweep_slot"], value["total"]
+            if value["repeat_active"] and not self.repeat_active:
+                self.repeat_curve.set_rows([])
+                if self.pages.currentWidget() == self.acquisition_page:
+                    self.pages.setCurrentWidget(self.repeat_page)
+            self.repeat_active = value["repeat_active"]
+            self.pending_repeats = value["pending_repeats"]
+            self.can_continue_review_pending = self.state == "review_pending" and completed < total
+            if self.state in {"review_pending", "complete"} and completed == total:
+                self.status.setText(
+                    "Reguläre Reihen abgeschlossen · offene Plätze in der Wiederholungsrunde"
+                    if self.pending_repeats
+                    else STATES[self.state]
+                )
             point = value["point"]
-            has_current_trial = value["slot"] < value["total"] and self.state not in {
+            has_current_trial = value["slot"] < total and self.state not in {
                 "disconnected",
                 "connecting",
                 "ready",
@@ -1125,26 +1263,37 @@ class TrainingWindow(QMainWindow):
                 self.run_repetition.setText(f"{value['repetition']}/{value['repetitions']}")
             else:
                 self.clear_run_metrics()
-            self.pending_repeats = value["pending_repeats"]
-            self.repeat_info.setText(
-                f"Offene unsichere Versuche: {value['pending_repeats']}"
-                + (" · Wiederholungsrunde" if value["repeat_active"] else "")
+            self.repeat_valid.setText(f"{max(0, completed - self.pending_repeats)}/{total}")
+            self.repeat_pending.setText(str(self.pending_repeats))
+            self.repeat_remaining.setText(
+                str(value["repeat_remaining"]) if self.repeat_active else "—"
             )
+            self.repeat_combination.setText(
+                f"Kombination {point['index'] + 1} · {self.run_pressure.text()} · "
+                f"{self.run_pulse_duration.text()} · Versuch {self.run_repetition.text()}"
+                if self.repeat_active and has_current_trial
+                else ""
+            )
+            self.run_campaign_progress.setText(f"{completed}/{total}")
             self.progress.setText(
-                f"{value['sweep_slot']} / {value['total']} reguläre Versuchsplätze erledigt "
-                "(inkl. unsicher/übersprungen)"
+                f"Noch {total - completed} reguläre Versuche"
                 + (f" · Kombination {point['index'] + 1}" if has_current_trial else "")
                 + "\n"
                 + value["directory"]
             )
         elif name == "campaign":
             self.campaign_path = value
-            self.log.append("Kampagne: " + value)
+            self.repeat_active = False
+            self.repeat_curve.set_rows([])
+            self.repeat_campaign.setText(Path(value).name)
+            self.repeat_campaign.setToolTip(value)
+            self.log_message("Kampagne: " + value)
             self.load_run_poses(value)
             store = CampaignStore(value)
             self.measure_belt_lift.setChecked(store.plan.measure_belt_lift)
             self.belt_lift_threshold.setValue(store.plan.belt_lift_threshold_px)
             self.measure_angular_velocity.setChecked(store.plan.measure_angular_velocity)
+            self.measure_shape_features.setChecked(store.plan.measure_shape_features)
             records = store.trials()
             self.saved_attempts = len(records)
             self.recorded_passages = sum(
@@ -1155,6 +1304,15 @@ class TrainingWindow(QMainWindow):
             self.ending_campaign = False
             self.campaign_path = None
             self.clear_run_metrics()
+            self.run_campaign_progress.setText("—")
+            self.repeat_active = False
+            self.pending_repeats = 0
+            self.repeat_campaign.setText("Keine Kampagne geladen.")
+            self.repeat_campaign.setToolTip("")
+            self.repeat_combination.clear()
+            for label in (self.repeat_valid, self.repeat_pending, self.repeat_remaining):
+                label.setText("—")
+            self.repeat_curve.set_rows([])
             self.pose_generation += 1
             self.run_context = None
             self.update_selection()
@@ -1172,7 +1330,7 @@ class TrainingWindow(QMainWindow):
                 + "\n"
                 + value["directory"]
             )
-            self.log.append(self.progress.text())
+            self.log_message(self.progress.text())
             if (
                 value["deleted"]
                 and self.review.store
@@ -1185,7 +1343,7 @@ class TrainingWindow(QMainWindow):
                 self.review.path_label.setText("Kampagne gelöscht.")
         elif name == "result":
             if value.get("media", {}).get("state") == "failed":
-                self.log.append(
+                self.log_message(
                     "Prüfvideo nicht verfügbar; Messdaten erhalten: "
                     + (value["media"].get("error") or "Videofehler")
                 )
@@ -1196,7 +1354,7 @@ class TrainingWindow(QMainWindow):
             self.update_capture_info()
             self.live_rows = []
             evaluation = value["evaluation"]
-            self.log.append(
+            self.log_message(
                 f"{value['trial_id'][:10]}: {evaluation['label'] or 'Zu prüfen'} · "
                 f"Enddrehung {evaluation['rotation_deg']}° · " + "; ".join(evaluation["reasons"])
             )
@@ -1206,9 +1364,13 @@ class TrainingWindow(QMainWindow):
                 self.live_rows.append({**row, "continuous_angle_deg": row.get("angle_deg")})
             self.live_rows = self.live_rows[-20000:]
             self.curve.set_rows(self.live_rows)
+            if self.repeat_active:
+                self.repeat_curve.set_rows(self.live_rows)
         elif name == "attempt_started":
             self.live_rows = []
             self.curve.set_rows([])
+            if self.repeat_active:
+                self.repeat_curve.set_rows([])
         elif name == "storage_info":
             self.storage_label.setText(
                 f"Kampagne ≈ {value['campaign_bytes'] / 1024**2:.1f} MiB · "
@@ -1224,10 +1386,13 @@ class TrainingWindow(QMainWindow):
         elif name == "capture_guard":
             self.capture_guard = value
             self.camera_manual = value == "manual"
+        elif name == "confirm_unavailable":
+            self.command_pending = False
         elif name == "error":
             self.ending_campaign = False
+            self.campaign_to_resume = None
             self.command_pending = False
-            self.log.append("Fehler: " + value)
+            self.log_message("Fehler: " + value)
             self.statusBar().showMessage(value)
         self.controls()
 
@@ -1243,6 +1408,7 @@ class TrainingWindow(QMainWindow):
         )
 
     def controls(self):
+        busy = self.command_pending or self.motor_pending or self.ending_campaign
         editable = self.state in {"disconnected", "ready", "complete"} and not self.closing
         for index in range(self.setup.count() - 1):
             self.setup.widget(index).setEnabled(editable)
@@ -1257,25 +1423,36 @@ class TrainingWindow(QMainWindow):
         self.confirm_button.setEnabled(
             (self.state == "gate" or self.can_continue_review_pending) and not self.closing
         )
-        self.pause_button.setEnabled(
-            self.state
-            not in {
-                "disconnected",
-                "connecting",
-                "ready",
-                "complete",
-                "paused",
-                "disabling",
-                "review_pending",
-            }
-            and not self.closing
+        can_pause = self.state not in {
+            "disconnected",
+            "connecting",
+            "ready",
+            "complete",
+            "paused",
+            "disabling",
+            "review_pending",
+        }
+        for enabled, pause, retry, skip, trigger in (
+            (True, self.pause_button, self.retry_button, self.skip_button, self.trigger_button),
+            (
+                self.repeat_active,
+                self.repeat_pause,
+                self.repeat_retry,
+                self.repeat_skip,
+                self.repeat_trigger,
+            ),
+        ):
+            available = enabled and not self.closing
+            can_retry = available and self.state == "paused" and not busy
+            pause.setEnabled(available and can_pause)
+            retry.setEnabled(can_retry)
+            skip.setEnabled(can_retry and self.can_skip)
+            trigger.setEnabled(available and self.state == "waiting" and self.camera_manual)
+        can_resume = self.state in {"ready", "complete"} and not self.closing and not busy
+        self.resume_button.setEnabled(can_resume)
+        self.repeat_resume_button.setEnabled(
+            self.state in {"disconnected", "ready", "complete"} and not self.closing and not busy
         )
-        self.retry_button.setEnabled(self.state == "paused" and not self.closing)
-        self.skip_button.setEnabled(self.state == "paused" and not self.closing)
-        self.trigger_button.setEnabled(
-            self.state == "waiting" and self.camera_manual and not self.closing
-        )
-        self.resume_button.setEnabled(self.state in {"ready", "complete"} and not self.closing)
         self.band_start.setEnabled(
             self.state
             in {
@@ -1292,7 +1469,7 @@ class TrainingWindow(QMainWindow):
         self.band_stop.setEnabled(self.state not in {"disconnected", "connecting"})
         self.repeat_uncertain_button.setEnabled(
             self.state in {"review_pending", "complete"}
-            and bool(getattr(self, "pending_repeats", 0))
+            and bool(self.pending_repeats)
             and not self.closing
         )
         self.defer_uncertain_button.setEnabled(self.state == "review_pending" and not self.closing)
@@ -1300,18 +1477,14 @@ class TrainingWindow(QMainWindow):
             bool(self.campaign_path)
             and not self.closing
             and not self.command_pending
+            and not self.campaign_to_resume
             and not self.ending_campaign
         )
-        if not self.can_skip:
-            self.skip_button.setEnabled(False)
-        if self.command_pending or self.motor_pending or self.ending_campaign:
+        if busy:
             for widget in (
                 self.connect_button,
                 self.create_button,
                 self.confirm_button,
-                self.retry_button,
-                self.skip_button,
-                self.resume_button,
                 self.band_start,
                 self.repeat_uncertain_button,
                 self.defer_uncertain_button,
@@ -1323,6 +1496,7 @@ class TrainingWindow(QMainWindow):
     def closeEvent(self, event):
         if not self.closing:
             self.closing = True
+            self.campaign_to_resume = None
             self.worker.stopping.set()
             self.worker.request_pause()
             self.settings.stop()

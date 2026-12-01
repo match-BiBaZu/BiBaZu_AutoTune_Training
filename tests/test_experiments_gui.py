@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox, QPushButton
+from PyQt6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPushButton
 from training_test_support import prepare
 
 from bibazu_autotune_training.app import TrainingWindow
@@ -70,10 +70,19 @@ def prepare_campaign(window, wait, tmp_path):
     wait(lambda: window.state == "gate")
 
 
-def test_window_starts_offline_and_has_three_workspaces(training_window, tmp_path):
+def test_window_starts_offline_and_has_four_workspaces(training_window, tmp_path):
     window, wait, errors = training_window
-    assert window.pages.count() == 3
+    assert [window.pages.tabText(i) for i in range(window.pages.count())] == [
+        "Versuche aufnehmen",
+        "Daten prüfen",
+        "Wiederholungsrunde",
+        "Modelltraining",
+    ]
+    assert window.repeat_page.isAncestorOf(window.repeat_uncertain_button)
+    assert window.repeat_resume_button.isEnabled()
+    assert not window.repeat_uncertain_button.isEnabled()
     assert window.state == "disconnected"
+    assert window.settling.value() == 2.0
     assert not window.confirm_button.isEnabled()
     assert not (tmp_path / "campaigns").exists()
     assert not errors
@@ -86,23 +95,33 @@ def test_extra_settings_are_saved_and_restored(training_window, tmp_path):
     assert names[camera + 1 : camera + 3] == ["Zusatzfunktionen", "3 · Durchführung"]
     assert not window.measure_belt_lift.isChecked()
     assert not window.measure_angular_velocity.isChecked()
+    assert not window.measure_shape_features.isChecked()
     assert window.belt_lift_threshold.value() == 3
     assert not window.belt_lift_threshold.isEnabled()
     window.measure_belt_lift.setChecked(True)
     window.measure_angular_velocity.setChecked(True)
+    window.measure_shape_features.setChecked(True)
     window.belt_lift_threshold.setValue(4.5)
     prepare_campaign(window, wait, tmp_path)
     store = CampaignStore(window.campaign_path)
     assert store.plan.measure_belt_lift
     assert store.plan.measure_angular_velocity
+    assert store.plan.measure_shape_features
     assert store.plan.belt_lift_threshold_px == 4.5
     window.measure_belt_lift.setChecked(False)
     window.measure_angular_velocity.setChecked(False)
+    window.measure_shape_features.setChecked(False)
     window.belt_lift_threshold.setValue(20)
     window.handle_event("campaign", str(store.directory))
     assert window.measure_belt_lift.isChecked()
     assert window.measure_angular_velocity.isChecked()
+    assert window.measure_shape_features.isChecked()
     assert window.belt_lift_threshold.value() == 4.5
+    window.review.load(store.directory)
+    assert window.review.export_shape_features.isChecked()
+    window.review.export_shape_features.setChecked(False)
+    window.review.refresh()
+    assert not window.review.export_shape_features.isChecked()
     assert not errors
 
 
@@ -246,13 +265,47 @@ def test_review_decisions_update_live_repeat_count_and_finish_campaign(
     window.review.quick_review(first["trial_id"], "not_flipped")
     wait(lambda: window.pending_repeats == 1)
     window.review.quick_review(second["trial_id"], None)
+    store = CampaignStore(window.campaign_path)
+    assert store.annotation(second["trial_id"])["excluded"]
+    assert len(DatasetReader([store]).classifier_rows()) == 1
+    assert window.pending_repeats == 1
+    monkeypatch.setattr(storage, "evaluate", evaluate)
+    window.release_session()
+    wait(lambda: window.state == "disconnected")
+    window.pages.setCurrentWidget(window.repeat_page)
+    opened_at = []
+
+    def choose_campaign(_window, _title, directory):
+        opened_at.append(directory)
+        return str(store.directory)
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", choose_campaign)
+    window.repeat_resume_button.click()
+    wait(lambda: window.state == "review_pending" and window.repeat_uncertain_button.isEnabled())
+    assert opened_at == [str(store.directory)]
+    assert len(store.trials()) == 2
+    assert window.repeat_valid.text() == "1/2"
+    assert window.repeat_pending.text() == "1"
+    window.repeat_uncertain_button.click()
+    wait(lambda: window.state == "waiting")
+    window.band_start.click()
     wait(lambda: window.pending_repeats == 0 and window.state == "complete")
     assert not window.repeat_uncertain_button.isEnabled()
-    assert "Offene unsichere Versuche: 0" in window.repeat_info.text()
-    store = CampaignStore(window.campaign_path)
-    assert len(store.trials()) == 2
+    assert window.repeat_valid.text() == "2/2"
+    assert window.repeat_pending.text() == "0"
+    assert len(store.trials()) == 3
+    assert store.trials()[-1]["replaces_trial_id"] == second["trial_id"]
     assert not store.pending_repeats()
-    assert len(DatasetReader([store]).classifier_rows()) == 1
+    assert len(DatasetReader([store]).classifier_rows()) == 2
+    window.open_review()
+    review = window.review
+    assert review.table.item(1, 0).text() == second["trial_id"][:10]
+    item = review.table.item(2, 0)
+    assert item.text().endswith(" · Wiederholung")
+    assert f"Wiederholt Versuch {second['trial_id'][:10]}" in item.toolTip()
+    review.filter.setCurrentText("Wiederholungen")
+    assert review.table.rowCount() == 1
+    assert review.selected()["replaces_trial_id"] == second["trial_id"]
     assert not errors
 
 
@@ -378,6 +431,42 @@ def test_space_confirms_once_even_with_button_focus(training_window, monkeypatch
     assert confirmations == [True]
 
 
+@pytest.mark.parametrize("repeat_timing", ["campaign_end", "series_end"])
+def test_automatic_series_can_be_switched_off_during_a_campaign(
+    training_window, tmp_path, repeat_timing
+):
+    window, wait, errors = training_window
+    prepare_candidate(window, wait, tmp_path)
+    for control, value in zip(window.pressures, (2000, 2200, 100), strict=True):
+        control.setValue(value)
+    window.repetitions.setValue(2)
+    window.settling.setValue(0)
+    window.uncertain_repeat_timing.setCurrentIndex(
+        window.uncertain_repeat_timing.findData(repeat_timing)
+    )
+    window.confirm_setup.setChecked(True)
+    window.connect_services()
+    wait(lambda: window.state == "ready")
+    window.create_campaign()
+    wait(lambda: window.state == "gate" and window.run_campaign_progress.text() == "0/6")
+    assert not window.automatic_series.isChecked()
+
+    window.automatic_series.click()
+    wait(lambda: window.state == "waiting")
+    window.band_start.click()
+    wait(lambda: window.state == "waiting" and window.run_campaign_progress.text() == "2/6")
+    window.automatic_series.click()
+    wait(lambda: window.confirm_button.isEnabled() and window.run_campaign_progress.text() == "4/6")
+    window.confirm_button.click()
+    wait(lambda: window.state == "waiting")
+    window.automatic_series.click()
+    wait(lambda: window.state == "review_pending" and window.run_campaign_progress.text() == "6/6")
+    assert window.pending_repeats == 6
+    assert not window.confirm_button.isEnabled()
+    assert window.repeat_uncertain_button.isEnabled()
+    assert not errors
+
+
 @pytest.mark.parametrize("immediate_offer", [False, True])
 def test_gui_continues_uncertain_series_and_offers_deferred_repeat(
     training_window, tmp_path, monkeypatch, immediate_offer
@@ -387,7 +476,7 @@ def test_gui_continues_uncertain_series_and_offers_deferred_repeat(
     for control, value in zip(window.pressures, (2000, 2100, 100), strict=True):
         control.setValue(value)
     window.repetitions.setValue(2)
-    window.settling.setValue(0)
+    window.settling.setValue(0.1)
     window.observable.setChecked(False)
     if immediate_offer:
         window.uncertain_repeat_timing.setCurrentIndex(
@@ -428,16 +517,29 @@ def test_gui_continues_uncertain_series_and_offers_deferred_repeat(
     assert not window.confirm_button.isEnabled()
     assert window.repeat_uncertain_button.isEnabled()
     assert window.defer_uncertain_button.isEnabled()
+    window.pages.setCurrentWidget(window.repeat_page)
     window.defer_uncertain_button.click()
     wait(lambda: window.state == "complete")
     assert window.repeat_uncertain_button.isEnabled()
+    assert not window.automatic_series.isChecked()
     window.repeat_uncertain_button.click()
-    wait(lambda: window.state == "gate" and window.confirm_button.isEnabled())
-    assert len(store.trials()) == 6
-    window.confirm_button.click()  # The second pressure also needs approval in the repeat batch.
-    wait(lambda: window.state == "review_pending")
+    wait(lambda: window.repeat_active and window.repeat_remaining.text() == "4")
+    assert window.repeat_pause.isEnabled()
+    assert "2000 mbar" in window.repeat_combination.text()
+    wait(
+        lambda: (
+            window.saved_attempts == 8
+            and window.state == "review_pending"
+            and not window.repeat_active
+        )
+    )
+    assert window.run_campaign_progress.text() == "4/4"
+    assert window.repeat_pending.text() == "4"
+    assert window.repeat_remaining.text() == "—"
+    assert window.pages.currentWidget() is window.repeat_page
     repeats = store.trials()[4:]
     assert {r["replaces_trial_id"] for r in repeats} == {r["trial_id"] for r in originals}
+    assert [r["settling_seconds"] for r in repeats] == [0.1, 0, 0.1, 0]
     assert not errors
 
 
