@@ -232,6 +232,9 @@ def test_saved_reanalysis_preserves_reviews_and_sets_direction_for_new_trials(
     assert not store.pending_repeats()
     assert all(path.read_bytes() == content for path, content in originals.items())
 
+    legacy = store.automatic_reanalysis()
+    legacy.pop("apply_to_capture")
+    atomic_json(store.directory / "automatic_reanalysis.json", legacy)
     trial_id = uuid4().hex
     rows = measurements(-270)
     clip = save_clip(trial_id, rows)

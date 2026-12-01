@@ -86,10 +86,13 @@ Die API läuft normalerweise unter `http://127.0.0.1:8766`.
 
 Den Messbereich so wählen, dass Ausgangslage, vollständige Flipbewegung und eine
 stabile Endlage sichtbar bleiben. Die Kamera misst eine 2D-Achse modulo 180°.
-Die GUI-Einstellung **Kameradrehsinn** beschreibt, welches Vorzeichen der
-Kameradrehung in die Zielrichtung führt; dies kann vom räumlichen STL-Drehsinn
-abweichen. Erst nach Prüfung die Beobachtbarkeit bestätigen. Ohne diese
-Bestätigung werden Aufnahmen gespeichert und zur Prüfung markiert.
+Unter **Kameradrehsinn** übernimmt die Automatik das Vorzeichen des gewählten
+Drehkommandos aus der Roadmap oder der manuell eingestellten Transition.
+Bei umgekehrter Kameraansicht **Vorzeichen umkehren** wählen. Die App merkt sich
+diese Automatikvariante. Für einzelne Kampagnen kann das Vorzeichen manuell
+vorgegeben werden. Die Vorschau zeigt den Kameradrehsinn vor dem Anlegen an.
+Erst nach Prüfung die Beobachtbarkeit bestätigen. Ohne diese Bestätigung werden
+Aufnahmen gespeichert und zur Prüfung markiert.
 
 1. **SPS und Kamera verbinden**. Aktuelle Werte werden gelesen; es entsteht
    noch kein Kampagnenordner.

@@ -376,6 +376,13 @@ class CampaignStore:
     def trial_classification(self, trial_id):
         return self._classification_for(self.trial(trial_id))
 
+    def capture_camera_direction(self):
+        analysis = self.automatic_reanalysis()
+        # Older reanalyses recorded the selected direction without the capture flag.
+        if analysis and analysis.get("apply_to_capture", True) is True:
+            return analysis["camera_direction"]
+        return self.plan.classification.camera_direction
+
     def _classification_for(self, record):
         config = self.plan.classification
         direction = record.get(
@@ -509,14 +516,13 @@ class CampaignStore:
                 for frame in frames
             ]
         plan = self.plan
-        analysis = self.automatic_reanalysis()
-        config = plan.classification
-        if analysis.get("apply_to_capture") is True:
-            config = replace(config, camera_direction=analysis["camera_direction"])
-            record["evaluation_camera_direction"] = config.camera_direction
+        direction = record.get("evaluation_camera_direction")
+        if direction is None:
+            direction = self.capture_camera_direction()
+        record["evaluation_camera_direction"] = direction
         evaluation, samples = evaluate_capture(
             rows,
-            config,
+            replace(plan.classification, camera_direction=direction),
             manifest,
             record,
             measure_angular_velocity=plan.measure_angular_velocity,

@@ -569,7 +569,10 @@ class ExperimentRunner:
                 )
         self.emit("capture_mode", state["capture_config"]["start_mode"])
         self.emit("capture_guard", state["capture_config"].get("presence_confirm_seconds"))
-        self.record.update(status="arming", camera_state=state)
+        direction = self.store.capture_camera_direction()
+        self.record.update(
+            status="arming", camera_state=state, evaluation_camera_direction=direction
+        )
         self.store.save_trial(self.record)
         self.change("arming")
         self.vision.start(
@@ -581,7 +584,7 @@ class ExperimentRunner:
                 "transition": self.store.plan.context,
                 "parameters": self.record["requested_parameters"],
                 "target_angle_deg": self.store.plan.classification.target_angle_deg,
-                "camera_direction": self.store.plan.classification.camera_direction,
+                "camera_direction": direction,
             },
             self.store.plan.trial_timeout_seconds,
             **({"start_mode": mode} if mode is not None else {}),

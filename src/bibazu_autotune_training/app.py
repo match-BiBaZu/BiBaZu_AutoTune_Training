@@ -15,7 +15,7 @@ from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 
-from bibazu_autotune.analytical_model import AnalyticalPressureModel
+from bibazu_autotune.analytical_model import AnalyticalPressureModel, resolve_turn
 from bibazu_autotune.app import ParameterEditor
 from bibazu_autotune.candidate_transfer import candidate_parameters
 from bibazu_autotune.clients import PressureClient, VisionClient
@@ -470,18 +470,28 @@ class TrainingWindow(QMainWindow):
         self.tolerance = spin(0.1, 90, 10, decimals=1)
         form.addRow("Toleranz um Ziel-Endpose [°]", self.tolerance)
         self.direction = QComboBox()
-        self.direction.addItem("Positive Kameradrehung führt zum Ziel", 1)
-        self.direction.addItem("Negative Kameradrehung führt zum Ziel", -1)
+        self.direction.addItem("Automatisch aus Transition", "transition")
+        self.direction.addItem("Automatisch aus Transition · Vorzeichen umkehren", "inverted")
+        self.direction.addItem("Positiver Kameradrehsinn (+1)", 1)
+        self.direction.addItem("Negativer Kameradrehsinn (−1)", -1)
+        inverted = QSettings("BiBaZu", "AutoTuneTraining").value(
+            "camera_direction/invert_transition", False, type=bool
+        )
+        self.direction.setCurrentIndex(
+            self.direction.findData("inverted" if inverted else "transition")
+        )
+        self.direction_hint = QLabel()
+        self.direction_hint.setWordWrap(True)
+        self.direction.currentIndexChanged.connect(self.camera_direction_mode_changed)
         form.addRow("Kameradrehsinn", self.direction)
+        form.addRow(self.direction_hint)
         self.stable_ms = spin(1, 10000, 50)
         self.stable_span = spin(0.1, 90, 5, decimals=1)
         self.gap_ms = spin(1, 1000, 100)
         form.addRow("Stabiler Abschnitt mindestens [ms]", self.stable_ms)
         form.addRow("Winkelspanne im stabilen Abschnitt höchstens [°]", self.stable_span)
         form.addRow("Zeitlücke höchstens [ms]", self.gap_ms)
-        self.observable = QCheckBox(
-            "Ausgangs-/Endlage sichtbar, Flipachse in Kameraebene und Drehsinn geprüft"
-        )
+        self.observable = QCheckBox("Ausgangslage, Flipbewegung und Endlage im Kamerabild sichtbar")
         form.addRow(self.observable)
         self.confirm_setup = QCheckBox("Reales Array, aktive Düsen, Offset und Raster geprüft")
         form.addRow(self.confirm_setup)
@@ -752,6 +762,7 @@ class TrainingWindow(QMainWindow):
 
     def update_selection(self):
         context = self.settings.context
+        self.update_camera_direction_hint()
         self.context_label.setText(
             f"{context['part_name']} · {context.get('title', '')} · STL: {self.settings.path}"
             if context
@@ -791,6 +802,34 @@ class TrainingWindow(QMainWindow):
                     target.setPixmap(pixmap)
                 else:
                     target.setText(source.text())
+
+    def camera_direction_for(self, turn):
+        mode = self.direction.currentData()
+        if mode in (1, -1):
+            return mode
+        direction = 1 if turn.signed_angle_deg > 0 else -1
+        return -direction if mode == "inverted" else direction
+
+    def camera_direction_mode_changed(self):
+        mode = self.direction.currentData()
+        if mode in ("transition", "inverted"):
+            QSettings("BiBaZu", "AutoTuneTraining").setValue(
+                "camera_direction/invert_transition", mode == "inverted"
+            )
+        self.update_camera_direction_hint()
+
+    def update_camera_direction_hint(self):
+        self.direction_hint.clear()
+        if self.settings.context is None:
+            return
+        try:
+            turn = resolve_turn(self.settings.context, self.settings.model_panel.configuration())
+        except ValueError:
+            return
+        self.direction_hint.setText(
+            f"{turn.axis.upper()} {turn.signed_angle_deg:+g}° → "
+            f"Kameradrehsinn {self.camera_direction_for(turn):+d}"
+        )
 
     def load_run_poses(self, directory):
         self.pose_generation += 1
@@ -1116,7 +1155,7 @@ class TrainingWindow(QMainWindow):
             pulse,
             ClassificationConfig(
                 abs(candidate.turn.signed_angle_deg),
-                self.direction.currentData(),
+                self.camera_direction_for(candidate.turn),
                 self.tolerance.value(),
                 self.stable_ms.value() / 1000,
                 self.stable_span.value(),
@@ -1235,6 +1274,7 @@ class TrainingWindow(QMainWindow):
                 self.send("resume", path)
             elif value == "disconnected":
                 self.campaign_to_resume = None
+                self.band_label.setText("Band: Status unbekannt")
         elif name == "progress":
             self.can_skip = value["can_skip"]
             completed, total = value["sweep_slot"], value["total"]

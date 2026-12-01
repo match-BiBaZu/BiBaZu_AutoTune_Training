@@ -1,5 +1,8 @@
 """Failure paths must preserve data and inhibit automatic continuation."""
 
+import os
+from pathlib import Path
+
 import pytest
 from bibazu_autotune.clients import ApiFailure
 from bibazu_autotune.engine import atomic_json
@@ -8,6 +11,31 @@ from test_experiments import plan_assets as plan_assets
 
 from bibazu_autotune_training.dataset import DatasetReader
 from bibazu_autotune_training.storage import CampaignStore, read_json
+
+
+def test_temporary_windows_checkpoint_lock_keeps_sessions_connected(experiment, monkeypatch):
+    runner, pressure, vision, clock, until, events = experiment
+    checkpoint = runner.store.directory / "progress.json"
+    replace = os.replace
+    attempts = []
+
+    def temporarily_locked(source, destination):
+        if Path(destination) == checkpoint:
+            attempts.append(source)
+            if len(attempts) <= 2:
+                error = PermissionError("Checkpoint is temporarily open")
+                error.winerror = 5
+                raise error
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", temporarily_locked)
+    runner.confirm()
+    assert len(attempts) == 3
+    assert read_json(checkpoint)["state"] == "applying"
+    assert not list(checkpoint.parent.glob("progress.json*.tmp"))
+    until("waiting")
+    assert pressure.session_id and vision.session_id
+    assert not any(name == "error" for name, _ in events)
 
 
 def test_disk_failure_during_checkpoint_still_releases_sessions(experiment, monkeypatch):

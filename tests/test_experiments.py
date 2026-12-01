@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
+from bibazu_autotune.engine import atomic_json
 from bibazu_autotune.profiles import empty_parameters
 from bibazu_autotune.trial_context import manual_context
 
@@ -312,6 +313,28 @@ def test_rearms_with_one_camera_check_without_scanning_prior_trials(experiment, 
     assert not any(array["enabled"] for array in pressure.parameters["arrays"])
 
 
+def test_arm_uses_legacy_campaign_direction_and_keeps_it_until_archived(experiment):
+    runner, pressure, vision, clock, until, events = experiment
+    path = runner.store.directory / "automatic_reanalysis.json"
+    legacy = {"schema_version": 1, "camera_direction": -1, "evaluations": {}}
+    atomic_json(path, legacy)
+    runner.confirm()
+    until("waiting")
+    trial_id = runner.record["trial_id"]
+    assert vision.trials[trial_id]["context"]["camera_direction"] == -1
+    assert runner.store.trial(trial_id)["evaluation_camera_direction"] == -1
+
+    atomic_json(path, {**legacy, "camera_direction": 1})
+    runner.conveyor(True)
+    until("gate")
+    archived = runner.store.trial(trial_id)
+    assert archived["evaluation_camera_direction"] == -1
+    assert archived["evaluation"]["label"] == "flipped"
+    second = runner.store.trials()[1]
+    assert second["evaluation_camera_direction"] == 1
+    assert second["evaluation"]["label"] == "flipped"
+
+
 def test_uncertain_trials_do_not_pause_series_and_batch_retry_is_finite(experiment):
     runner, pressure, vision, clock, until, events = experiment
     original = runner.store.plan
@@ -413,8 +436,6 @@ def test_import_rejects_wrong_trial_and_path_traversal(experiment):
     source = result["clip_path"]
     manifest = read_json(source + "/manifest.json")
     manifest["metadata"]["trial_id"] = "wrong"
-    from bibazu_autotune.engine import atomic_json
-
     atomic_json(source + "/manifest.json", manifest)
     with pytest.raises(ValueError, match="gehört nicht"):
         runner.store.finish(runner.record, result)

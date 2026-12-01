@@ -8,7 +8,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtCore import QEvent, QSettings, Qt
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPushButton
@@ -21,6 +21,11 @@ from bibazu_autotune_training.storage import CampaignStore
 
 @pytest.fixture
 def training_window(tmp_path, monkeypatch, qt_application):
+    class IsolatedSettings(QSettings):
+        def __init__(self, *_):
+            super().__init__(str(tmp_path / "training.ini"), QSettings.Format.IniFormat)
+
+    monkeypatch.setattr("bibazu_autotune_training.app.QSettings", IsolatedSettings)
     errors = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: errors.append(args[-1]))
     window = TrainingWindow(None, "simulation", tmp_path / "campaigns", demo=True)
@@ -42,14 +47,14 @@ def training_window(tmp_path, monkeypatch, qt_application):
     qt_application.sendPostedEvents(window, QEvent.Type.DeferredDelete)
 
 
-def prepare_candidate(window, wait, tmp_path):
+def prepare_candidate(window, wait, tmp_path, *, angle=90):
     # Exercise the existing analytical preparation and new candidate capture together.
     adapter = SimpleNamespace(
         autotune_settings=window.settings,
         editor=window.editor,
         accept_selection=window.settings.accept_selection,
     )
-    prepare(adapter, wait, tmp_path)
+    prepare(adapter, wait, tmp_path, angle=angle)
     window.settings.calculate_model()
     wait(lambda: window.settings.model_result is not None)
     window.select_candidate()
@@ -85,6 +90,44 @@ def test_window_starts_offline_and_has_four_workspaces(training_window, tmp_path
     assert window.settling.value() == 2.0
     assert not window.confirm_button.isEnabled()
     assert not (tmp_path / "campaigns").exists()
+    assert not errors
+
+
+def test_camera_direction_follows_manual_and_roadmap_commands(training_window, tmp_path):
+    window, wait, errors = training_window
+    prepare_candidate(window, wait, tmp_path, angle=-180)
+    assert window.direction.currentData() == "transition"
+    assert window.direction_hint.text() == "Y -180° → Kameradrehsinn -1"
+    window.confirm_setup.setChecked(True)
+    assert window.build_plan().classification.camera_direction == -1
+
+    window.direction.setCurrentIndex(window.direction.findData("inverted"))
+    assert window.build_plan().classification.camera_direction == 1
+    preferences = QSettings(str(tmp_path / "training.ini"), QSettings.Format.IniFormat)
+    assert preferences.value("camera_direction/invert_transition", type=bool)
+    window.direction.setCurrentIndex(window.direction.findData(-1))
+    assert window.build_plan().classification.camera_direction == -1
+
+    manual = window.settings.context
+    window.settings.set_context(
+        {
+            "part_name": manual["part_name"],
+            "source_pose_id": "start",
+            "target_pose_id": "target",
+            "source_quaternion_xyzw": manual["source_quaternion_xyzw"],
+            "target_quaternion_xyzw": manual["target_quaternion_xyzw"],
+            "commands": [{"axis": "y", "signed_angle_deg": 180}],
+        },
+        window.settings.path,
+    )
+    wait(lambda: window.settings.analysis is not None)
+    window.direction.setCurrentIndex(window.direction.findData("transition"))
+    assert window.direction_hint.text() == "Y +180° → Kameradrehsinn +1"
+    window.settings.calculate_model()
+    wait(lambda: window.settings.model_result is not None)
+    window.select_candidate()
+    window.confirm_setup.setChecked(True)
+    assert window.build_plan().classification.camera_direction == 1
     assert not errors
 
 
@@ -272,6 +315,7 @@ def test_review_decisions_update_live_repeat_count_and_finish_campaign(
     monkeypatch.setattr(storage, "evaluate", evaluate)
     window.release_session()
     wait(lambda: window.state == "disconnected")
+    assert window.band_label.text() == "Band: Status unbekannt"
     window.pages.setCurrentWidget(window.repeat_page)
     opened_at = []
 
