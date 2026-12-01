@@ -405,14 +405,14 @@ wird nicht durch eine Nullmessung ersetzt.
    Das Training verwendet bestätigte SPS-Sollwerte und gültige automatische oder
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
    Maximaldrehung verwendbar. Simulierte Versuche werden ausgespart.
-3. Unter **Physics-Informed Features** Gaußprozess, Random Forest oder neuronales
-   Netzwerk (MLP) auswählen, einen Modellnamen eingeben und **Trainieren und speichern**
-   starten. Mehrere Modelle lassen sich gemeinsam starten. Bei mindestens zwei logischen
-   Kernen laufen bis zu zwei Aufträge gleichzeitig.
+3. Unter **Physics-Informed Features** Gaußprozess, ordinalen Gaußprozess, Random Forest
+   oder neuronales Netzwerk (MLP) auswählen, einen Modellnamen eingeben und
+   **Trainieren und speichern** starten. Mehrere Modelle lassen sich gemeinsam starten.
+   Bei mindestens zwei logischen Kernen laufen bis zu zwei Aufträge gleichzeitig.
    Erforderlich sind `flipped` und mindestens eine Gegenklasse (`not_flipped`
    oder `overflipped`) im gesamten ausgewählten Datensatz. Pro Bauteil kann die
    Klassenverteilung unterschiedlich sein. Bei zwei vorhandenen Klassen weist AutoTune
-   die unbeobachtete Klasse als fehlende Schätzung aus. Für den Gaußprozess sind
+   die unbeobachtete Klasse als fehlende Schätzung aus. Für beide Gaußprozess-Modelle sind
    höchstens 1.500 verwendbare Versuche pro Lauf möglich.
    Nach Änderungen in der Datenprüfung die Daten erneut einlesen.
 4. AutoTune öffnen, einen Kandidaten berechnen und **ML-Empfehlung …** wählen.
@@ -426,8 +426,8 @@ Bandgeschwindigkeit und Verzögerung. Der analytische Druck wird aus dem
 archivierten Analysezustand mit der aktuellen gemeinsamen Formel berechnet.
 
 Für die Kreuzvalidierung werden vollständige Bauteile anhand des STL-Hashes
-zurückgehalten. Die GUI zeigt Log Loss und Konfusionsmatrix oder meldet
-**An neuen Bauteilen ungeprüft**, wenn eine geeignete Gruppenprüfung fehlt.
+zurückgehalten. Die GUI zeigt Log Loss, den Brier-Score für `flipped` und die Konfusionsmatrix
+oder meldet **An neuen Bauteilen ungeprüft**, wenn eine geeignete Gruppenprüfung fehlt.
 Das endgültige Modell enthält anschließend alle ausgewählten, geeigneten
 Versuche.
 

@@ -282,6 +282,8 @@ class TrainingPage(QWidget):
                 f"Modell gespeichert · {validation['folds']} Gruppenfalten · "
                 f"Log Loss {validation['log_loss']:.3f}"
             )
+            if "brier_flipped" in validation:
+                status += f" · Brier-Score (flipped) {validation['brier_flipped']:.3f}"
             lines = [
                 "Klassenreihenfolge: " + ", ".join(validation["class_order"]),
                 "Konfusionsmatrix (Zeilen: beobachtet, Spalten: vorhergesagt):",

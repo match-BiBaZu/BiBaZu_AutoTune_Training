@@ -40,16 +40,21 @@ def validate_on_parts(features, labels, groups, progress, *, create_model):
         return {"status": "unvalidated", "folds": 0}
 
     ordered = sorted(set(labels))
+    flipped_index = ordered.index("flipped")
     predictions = np.empty((len(labels), len(ordered)))
     for i, (train, test) in enumerate(folds, 1):
         progress(f"Bauteilprüfung {i}/{len(folds)} …")
         model = create_model().fit(features[train], labels[train])
-        predictions[test] = model.predict_proba(features[test])
+        classes = list(model.classes_)
+        predictions[test] = model.predict_proba(features[test])[
+            :, [classes.index(label) for label in ordered]
+        ]
 
     def metrics(y, p):
         return {
             "trials": len(y),
             "log_loss": float(log_loss(y, p, labels=ordered)),
+            "brier_flipped": float(np.mean((p[:, flipped_index] - (y == "flipped")) ** 2)),
             "confusion_matrix": confusion_matrix(
                 y, np.asarray(ordered)[p.argmax(axis=1)], labels=ordered
             ).tolist(),

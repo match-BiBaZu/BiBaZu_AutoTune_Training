@@ -13,6 +13,7 @@ from bibazu_autotune.ml.artifacts import (
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
     MLP_MODEL_KIND,
+    ORDINAL_GP_MODEL_KIND,
     PHYSICS_INFORMED_FEATURES,
     PHYSICS_INFORMED_FEATURES_LABEL,
     RANDOM_FOREST_MODEL_KIND,
@@ -34,6 +35,7 @@ from bibazu_autotune_training.physics_informed_features.dataset import read_camp
 from bibazu_autotune_training.physics_informed_features.gaussian_process import (
     MAX_GP_TRIALS,
     create_gp,
+    create_ordinal_gp,
 )
 from bibazu_autotune_training.physics_informed_features.neural_network import create_mlp
 from bibazu_autotune_training.physics_informed_features.training import (
@@ -179,12 +181,34 @@ def test_reviewed_labels_without_angles_and_missing_class_detection(plan_assets,
     assert read_metadata(path)["validation"]["status"] == "unvalidated"
 
 
+def test_ordinal_gp_learns_ordered_intervals():
+    X = np.linspace(-2, 2, 31)[:, None]
+    labels = np.asarray(FLIP_CLASSES)[np.digitize(X[:, 0], (-0.6, 0.6))]
+    points = [[-1.4], [0.0], [1.4], [100.0]]
+    with threadpool_limits(limits=1):
+        estimator = create_ordinal_gp().fit(X, labels)
+        probabilities = estimator.predict_proba(points)
+        assert tuple(estimator.predict(points[:3])) == FLIP_CLASSES
+
+    assert tuple(estimator.classes_) == FLIP_CLASSES
+    assert np.all(np.diff(estimator.steps[-1][1].thresholds_) > 0)
+    assert np.isfinite(probabilities).all()
+    assert (probabilities >= 0).all()
+    np.testing.assert_allclose(probabilities.sum(axis=1), 1)
+
+
+@pytest.mark.parametrize(
+    "model_kind,create_model",
+    [(MLP_MODEL_KIND, create_mlp), (ORDINAL_GP_MODEL_KIND, create_ordinal_gp)],
+)
 @pytest.mark.parametrize("outcomes", [("not_flipped", "flipped", "flipped"), FLIP_CLASSES])
-def test_mlp_export_preserves_class_probabilities(plan_assets, tmp_path, outcomes):
+def test_scaled_model_export_preserves_class_probabilities(
+    plan_assets, tmp_path, outcomes, model_kind, create_model
+):
     plan, _ = plan_assets
     source = campaign_for_part(tmp_path, plan, 0, outcomes=outcomes)
     data = read_campaigns([source.directory])
-    estimator = create_mlp()
+    estimator = create_model()
     with threadpool_limits(limits=1):
         estimator.fit(data.features, data.labels)
         before_export = estimator.predict_proba(data.features)
@@ -192,7 +216,7 @@ def test_mlp_export_preserves_class_probabilities(plan_assets, tmp_path, outcome
     artifact = save_model(
         estimator,
         {
-            "name": "MLP",
+            "name": FLIP_MODEL_LABELS[model_kind],
             "part_groups": sorted(set(data.groups)),
             "validation": {"status": "unvalidated", "folds": 0},
             "feature_bounds": np.column_stack(
@@ -200,7 +224,7 @@ def test_mlp_export_preserves_class_probabilities(plan_assets, tmp_path, outcome
             ).tolist(),
         },
         tmp_path / "models",
-        model_kind=MLP_MODEL_KIND,
+        model_kind=model_kind,
     )
     loaded = load_model(artifact)
     expected_classes = tuple(label for label in FLIP_CLASSES if label in outcomes)
@@ -214,7 +238,9 @@ def test_mlp_export_preserves_class_probabilities(plan_assets, tmp_path, outcome
         load_model(artifact)
 
 
-@pytest.mark.parametrize("model_kind", (GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND, MLP_MODEL_KIND))
+@pytest.mark.parametrize(
+    "model_kind", (GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND, MLP_MODEL_KIND)
+)
 @pytest.mark.parametrize(
     "outcomes,missing",
     [
@@ -283,14 +309,16 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
     assert not errors
 
 
-def test_training_page_exports_three_models_in_one_run(training_window, plan_assets, tmp_path):
+def test_training_page_exports_four_models_in_one_run(training_window, plan_assets, tmp_path):
     window, wait, errors = training_window
     plan, _ = plan_assets
     sources = [campaign_for_part(tmp_path, plan, i) for i in range(3)]
     target = campaign_for_part(tmp_path, plan, 3)
     page = window.training
     assert PHYSICS_INFORMED_FEATURES_LABEL in {label.text() for label in page.findChildren(QLabel)}
+    assert page.selected_model_kinds() == (GP_MODEL_KIND,)
     page.name.setText("Vergleich")
+    page.model_checkboxes[ORDINAL_GP_MODEL_KIND].setChecked(True)
     page.model_checkboxes[RANDOM_FOREST_MODEL_KIND].setChecked(True)
     page.model_checkboxes[MLP_MODEL_KIND].setChecked(True)
     page.add_campaigns([source.directory for source in sources])
@@ -300,8 +328,9 @@ def test_training_page_exports_three_models_in_one_run(training_window, plan_ass
     assert page.worker is not None
     assert not page.train_button.isEnabled()
     wait(lambda: page.worker is None, timeout=60)
-    assert page.status.text().count("Modell gespeichert") == 3
-    assert page.report.toPlainText().count("Konfusionsmatrix") == 3
+    assert page.status.text().count("Modell gespeichert") == 4
+    assert page.status.text().count("Brier-Score (flipped)") == 4
+    assert page.report.toPlainText().count("Konfusionsmatrix") == 4
 
     context = context_from_snapshot(
         target.plan.snapshot, target.plan.parameters, target.plan.array_index
@@ -311,7 +340,9 @@ def test_training_page_exports_three_models_in_one_run(training_window, plan_ass
     )
     validations = {}
     try:
-        assert dialog.models.count() == 3
+        assert dialog.models.count() == 4
+        dialog.pressure[1].setValue(6000)
+        dialog.pressure[2].setValue(2000)
         for index in range(dialog.models.count()):
             dialog.models.setCurrentIndex(index)
             assert PHYSICS_INFORMED_FEATURES_LABEL in dialog.models.currentText()
@@ -325,18 +356,26 @@ def test_training_page_exports_three_models_in_one_run(training_window, plan_ass
             validations[model_kind] = model.metadata["validation"]
             dialog.search.click()
             wait(lambda: dialog.worker is None)
-            assert dialog.grid.rowCount() == 1
+            assert dialog.grid.rowCount() == 3
             assert "Vorschlag" in dialog.status.text()
             assert set(dialog.grid.rows[0].probabilities) == set(FLIP_CLASSES)
+            probabilities = [row.flip_probability for row in dialog.grid.rows]
+            assert probabilities == sorted(probabilities, reverse=True)
     finally:
         if dialog.worker is not None:
             wait(lambda: dialog.worker is None)
         dialog.close()
-    assert set(validations) == {GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND, MLP_MODEL_KIND}
+    assert set(validations) == {
+        GP_MODEL_KIND,
+        ORDINAL_GP_MODEL_KIND,
+        RANDOM_FOREST_MODEL_KIND,
+        MLP_MODEL_KIND,
+    }
     trials_by_part = {source.plan.snapshot["mesh_sha256"]: len(FLIP_CLASSES) for source in sources}
     for validation in validations.values():
         assert validation["folds"] == len(sources)
         assert validation["class_order"] == sorted(FLIP_CLASSES)
+        assert 0 <= validation["brier_flipped"] <= 1
         assert {
             part: metrics["trials"] for part, metrics in validation["by_part"].items()
         } == trials_by_part
