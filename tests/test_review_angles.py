@@ -104,6 +104,84 @@ def test_missing_angles_do_not_exclude_reviewed_class_and_interval_recovers_meas
     DatasetReader([store]).export_csv(directory.parent.parent.parent / "angles.csv")
 
 
+def test_reading_old_reviewed_interval_recovers_peak_in_opposite_direction(angle_trial):
+    store, trial_id, rows, last = angle_trial
+    store.plan = replace(
+        store.plan, classification=replace(store.plan.classification, camera_direction=-1)
+    )
+    store.save_angle_review(trial_id, 0, last, "Vollständige Bewegung geprüft")
+    path = store.trial_directory(trial_id) / "angle_reviews.json"
+    document = read_json(path)
+    old_evaluation = document["history"][-1]["evaluation"]
+    old_evaluation["max_rotation_deg"] = old_evaluation.pop("max_target_rotation_deg")
+    assert old_evaluation["max_rotation_deg"] < 1
+    atomic_json(path, document)
+    original = path.read_bytes()
+
+    row = DatasetReader([store]).classifier_rows()[0]
+    assert row["outcome_max_rotation_deg"] > 44
+    assert row["outcome_source"] == "reviewed_interval"
+    assert path.read_bytes() == original
+
+
+def test_manual_points_from_slider_and_edited_values_survive_reload(angle_trial, qt_application):
+    store, trial_id, rows, last = angle_trial
+    directory = store.trial_directory(trial_id)
+    manifest_path = directory / "clip/manifest.json"
+    manifest = read_json(manifest_path)
+    for frame in manifest["frames"][16:]:
+        frame["frame_id"] += 1  # The camera lost a frame during the motion.
+    atomic_json(manifest_path, manifest)
+    originals = {
+        name: (directory / name).read_bytes()
+        for name in ("trial.json", "annotations.json", "clip/manifest.json")
+    }
+    page = ReviewPage()
+    page.load(store.directory)
+    assert page.manual_angles_button.isEnabled()
+    page.manual_angles_button.click()
+    editor = page.manual_angle_editor
+    peak = max(range(last), key=lambda i: rows[i]["angle_deg"])
+    page.slider.setValue(peak)
+    editor.pick("peak")
+    assert editor.frame_labels["peak"].text() == f"Bild {peak + 1}"
+    assert float(editor.fields["peak"].text()) > 44
+    page.slider.setValue(last)
+    editor.pick("final")
+    assert "Bildlücke" in editor.status.text()
+    editor.fields["peak"].setText("46,5")
+    editor.fields["final"].setText("-1,25")
+    editor.submit()
+
+    assert page.slider.value() == last
+    assert "Winkel manuell festgelegt" in page.details.text()
+    row = DatasetReader([CampaignStore(store.directory)]).classifier_rows()[0]
+    assert row["outcome_source"] == "reviewed_points"
+    assert row["outcome_peak_frame"] == peak + 1
+    assert row["outcome_final_frame"] == last + 1
+    assert row["outcome_max_rotation_deg"] == 46.5
+    assert row["outcome_rotation_deg"] == -1.25
+    assert row["automatic_outcome_rotation_deg"] is None
+    assert row["label"] == "not_flipped"
+    assert all((directory / name).read_bytes() == value for name, value in originals.items())
+    page.clear_angles_button.click()
+    assert page.selected()["outcome_source"] == "automatic"
+    assert store.angle_review(trial_id) is None
+    page.close()
+
+
+def test_manual_values_validate_without_requiring_chosen_frames(angle_trial):
+    store, trial_id, rows, last = angle_trial
+    frames = dict.fromkeys(("initial", "peak", "final"))
+    with pytest.raises(ValueError, match="Betrag der Enddrehung"):
+        store.save_manual_angles(trial_id, 15.0, -24.0, frames)
+    assert store.angle_review(trial_id) is None
+    store.save_manual_angles(trial_id, 35.0, -24.0, frames)
+    review = store.angle_review(trial_id)
+    assert review["usable"] and review["evaluation"]["rotation_deg"] == -24.0
+    assert not review["complete_event_confirmed"]
+
+
 @pytest.mark.parametrize("first,last", [(-1, 10), (10, 3), (0, 999), (True, 10)])
 def test_invalid_interval_is_not_saved(angle_trial, first, last):
     store, trial_id, rows, final = angle_trial

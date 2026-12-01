@@ -79,6 +79,33 @@ def test_window_starts_offline_and_has_three_workspaces(training_window, tmp_pat
     assert not errors
 
 
+def test_extra_settings_are_saved_and_restored(training_window, tmp_path):
+    window, wait, errors = training_window
+    names = [window.setup.tabText(index) for index in range(window.setup.count())]
+    camera = names.index("2 · Kamera und Kampagne")
+    assert names[camera + 1 : camera + 3] == ["Zusatzfunktionen", "3 · Durchführung"]
+    assert not window.measure_belt_lift.isChecked()
+    assert not window.measure_angular_velocity.isChecked()
+    assert window.belt_lift_threshold.value() == 3
+    assert not window.belt_lift_threshold.isEnabled()
+    window.measure_belt_lift.setChecked(True)
+    window.measure_angular_velocity.setChecked(True)
+    window.belt_lift_threshold.setValue(4.5)
+    prepare_campaign(window, wait, tmp_path)
+    store = CampaignStore(window.campaign_path)
+    assert store.plan.measure_belt_lift
+    assert store.plan.measure_angular_velocity
+    assert store.plan.belt_lift_threshold_px == 4.5
+    window.measure_belt_lift.setChecked(False)
+    window.measure_angular_velocity.setChecked(False)
+    window.belt_lift_threshold.setValue(20)
+    window.handle_event("campaign", str(store.directory))
+    assert window.measure_belt_lift.isChecked()
+    assert window.measure_angular_velocity.isChecked()
+    assert window.belt_lift_threshold.value() == 4.5
+    assert not errors
+
+
 def test_row_review_buttons_suggest_and_save_classes(training_window, tmp_path, monkeypatch):
     window, wait, errors = training_window
     prepare_campaign(window, wait, tmp_path)
@@ -253,7 +280,7 @@ def test_review_video_delete_buttons_preserve_curves_labels_and_exports(
     assert len(list(store.directory.rglob("*.mp4"))) == 1
     assert "gelöscht" in review.image_label.text()
     assert review.curve.rows
-    assert not review.slider.isEnabled()
+    assert review.slider.isEnabled()  # Archived measurements remain navigable.
     review.table.selectRow(1)
     review.quick_review(review.selected()["trial_id"], "flipped")
     assert review.delete_all_videos_button.isEnabled()

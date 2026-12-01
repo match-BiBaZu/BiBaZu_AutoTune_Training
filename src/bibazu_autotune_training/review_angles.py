@@ -6,6 +6,7 @@ import hashlib
 import json
 from dataclasses import replace
 
+from .angular_velocity import angular_velocity
 from .classification import evaluate
 from .classification_v2 import delta, number, stable_window, valid
 
@@ -19,14 +20,37 @@ def fingerprint(rows):
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def interval_evaluation(rows, config, first, last):
+def manual_angles(maximum, final):
+    if not number(maximum) or not number(final):
+        raise ValueError("Maximal- und Enddrehung als Winkel in Grad eingeben.")
+    if maximum < abs(final):
+        raise ValueError("Maximaldrehung muss mindestens dem Betrag der Enddrehung entsprechen.")
+    return {"rotation_deg": final, "max_rotation_deg": maximum}
+
+
+def point_rotation(samples, reference, index, camera_direction):
+    initial, point = samples[reference], samples[index]
+    if not valid(initial) or not valid(point):
+        return None, False
+    continuous = initial["segment"] == point["segment"]
+    difference = (
+        point["continuous_angle_deg"] - initial["continuous_angle_deg"]
+        if continuous
+        else delta(initial["angle_deg"], point["angle_deg"])
+    )
+    return camera_direction * difference, continuous
+
+
+def interval_evaluation(rows, config, first, last, *, measure_angular_velocity=False):
     if type(first) is not int or type(last) is not int or not 0 <= first < last < len(rows):
         raise ValueError("Ungültiger Auswertebereich.")
-    result, _ = evaluate(rows[first : last + 1], replace(config, algorithm_version=2))
+    result, samples = evaluate(rows[first : last + 1], replace(config, algorithm_version=2))
     if result["quality"] != "valid":
         raise ValueError(
             "Auswertebereich nicht zuverlässig auswertbar: " + "; ".join(result["reasons"])
         )
+    if measure_angular_velocity:
+        result.update(angular_velocity(result, samples))
     return result
 
 
@@ -47,7 +71,7 @@ def suggested_interval(rows, config):
         if fallback is None:
             fallback = (first, last)
         if (
-            abs(result["max_rotation_deg"]) > config.stable_span_deg
+            result["max_rotation_deg"] > config.stable_span_deg
             or abs(result["rotation_deg"]) > config.stable_span_deg
         ):
             return first, last

@@ -44,6 +44,7 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -454,6 +455,40 @@ class TrainingWindow(QMainWindow):
         self.create_button = QPushButton("Kampagne anlegen · Versuchsarrays deaktivieren")
         self.create_button.clicked.connect(self.create_campaign)
         form.addRow(self.create_button)
+        extras = QWidget()
+        self.setup.addTab(extras, "Zusatzfunktionen")
+        extras_layout = QVBoxLayout(extras)
+        lift_group = QGroupBox("Abheben")
+        lift_form = QFormLayout(lift_group)
+        self.measure_belt_lift = QCheckBox("Abheben und Abhebehöhe erfassen")
+        self.belt_lift_threshold = QDoubleSpinBox()
+        self.belt_lift_threshold.setRange(0.1, 1000)
+        self.belt_lift_threshold.setDecimals(1)
+        self.belt_lift_threshold.setSuffix(" px")
+        self.belt_lift_threshold.setValue(3)
+        self.belt_lift_threshold.setEnabled(False)
+        self.measure_belt_lift.toggled.connect(self.belt_lift_threshold.setEnabled)
+        lift_form.addRow(self.measure_belt_lift)
+        lift_form.addRow("Abhebeschwelle", self.belt_lift_threshold)
+        lift_hint = QLabel(
+            "Die Bandreferenz entsteht beim Einfahren des Bauteils in Ausgangslage. "
+            "Diese Einstellungen gelten ab dem Anlegen einer neuen Kampagne."
+        )
+        lift_hint.setWordWrap(True)
+        lift_form.addRow(lift_hint)
+        extras_layout.addWidget(lift_group)
+        velocity_group = QGroupBox("Winkelgeschwindigkeit")
+        velocity_form = QFormLayout(velocity_group)
+        self.measure_angular_velocity = QCheckBox("Winkelgeschwindigkeit erfassen")
+        velocity_form.addRow(self.measure_angular_velocity)
+        velocity_hint = QLabel(
+            "Maximale und mittlere Winkelgeschwindigkeit in °/s aus gültigen Drehverläufen. "
+            "Die Einstellung gilt ab dem Anlegen einer neuen Kampagne."
+        )
+        velocity_hint.setWordWrap(True)
+        velocity_form.addRow(velocity_hint)
+        extras_layout.addWidget(velocity_group)
+        extras_layout.addStretch()
         self.run_page = QWidget()
         self.setup.addTab(self.run_page, "3 · Durchführung")
         run = QVBoxLayout(self.run_page)
@@ -997,6 +1032,9 @@ class TrainingWindow(QMainWindow):
                 else None
             ),
             uncertain_repeat_timing=self.uncertain_repeat_timing.currentData(),
+            measure_belt_lift=self.measure_belt_lift.isChecked(),
+            belt_lift_threshold_px=self.belt_lift_threshold.value(),
+            measure_angular_velocity=self.measure_angular_velocity.isChecked(),
             snapshot={
                 "mesh_sha256": analysis.sha256,
                 "import_unit": analysis.unit,
@@ -1103,7 +1141,11 @@ class TrainingWindow(QMainWindow):
             self.campaign_path = value
             self.log.append("Kampagne: " + value)
             self.load_run_poses(value)
-            records = CampaignStore(value).trials()
+            store = CampaignStore(value)
+            self.measure_belt_lift.setChecked(store.plan.measure_belt_lift)
+            self.belt_lift_threshold.setValue(store.plan.belt_lift_threshold_px)
+            self.measure_angular_velocity.setChecked(store.plan.measure_angular_velocity)
+            records = store.trials()
             self.saved_attempts = len(records)
             self.recorded_passages = sum(
                 bool(r.get("clip")) and r.get("camera_status") == "completed" for r in records

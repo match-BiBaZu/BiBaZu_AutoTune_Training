@@ -14,11 +14,13 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -32,8 +34,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .angular_velocity import MAX_FIELD, MEAN_FIELD
+from .belt_lift import REASON_LABELS, STATUS_LABELS
 from .classification import evaluate
 from .dataset import DatasetReader
+from .manual_angle_editor import ManualAngleEditor
 from .models import AUTOMATIC_REVIEW_REASON, LABELS, current_review_reason
 from .review_angles import interval_evaluation, suggested_interval
 from .storage import CampaignStore, inside, read_json
@@ -56,6 +61,12 @@ def quality_explanation(row):
         "rest_gap_bridged": "Kurze Messlücke in bestätigter Ruhephase toleriert",
         "unusable_prefix_ignored": "Unbrauchbaren Vorlauf außerhalb der Auswertung belassen",
         "unusable_suffix_ignored": "Unbrauchbaren Nachlauf außerhalb der Auswertung belassen",
+        "resting_suffix_ignored": (
+            "Nachlauf mit Bildlücken nach durchgehend gemessener Endlage ausgeklammert"
+        ),
+        "opposite_target_rotation": (
+            "Zielwinkel im entgegengesetzten Drehsinn gemessen. Kameradrehsinn prüfen"
+        ),
         "memory_limit_after_stable_final_pose": (
             "Speicherabbruch nach beobachteter Bewegung und stabiler Endpose toleriert"
         ),
@@ -151,6 +162,7 @@ class AngleReviewDialog(QDialog):
     def __init__(self, store, trial_id, parent=None):
         super().__init__(parent)
         self.store, self.trial_id = store, trial_id
+        self.classification = store.trial_classification(trial_id)
         self.rows = store.angle_measurements(trial_id)
         if len(self.rows) < 2:
             raise ValueError("Keine ausreichende Winkelmessreihe vorhanden.")
@@ -165,7 +177,7 @@ class AngleReviewDialog(QDialog):
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.plot = AngleCurve()
-        _, samples = evaluate(self.rows, replace(store.plan.classification, algorithm_version=2))
+        _, samples = evaluate(self.rows, replace(self.classification, algorithm_version=2))
         self.plot.set_rows(samples)
         layout.addWidget(self.plot, 1)
         form = QFormLayout()
@@ -176,7 +188,7 @@ class AngleReviewDialog(QDialog):
         first, last = (
             (previous["first_frame_index"], previous["last_frame_index"])
             if previous and previous["usable"]
-            else suggested_interval(self.rows, store.plan.classification)
+            else suggested_interval(self.rows, self.classification)
         )
         self.first.setValue(first + 1)
         self.last.setValue(last + 1)
@@ -211,9 +223,7 @@ class AngleReviewDialog(QDialog):
         self.plot.interval = (self.rows[first]["timestamp"], self.rows[last]["timestamp"])
         self.plot.update()
         try:
-            self.evaluation = interval_evaluation(
-                self.rows, self.store.plan.classification, first, last
-            )
+            self.evaluation = interval_evaluation(self.rows, self.classification, first, last)
             start = self.rows[first]["timestamp"] - self.rows[0]["timestamp"]
             end = self.rows[last]["timestamp"] - self.rows[0]["timestamp"]
             self.preview.setText(
@@ -267,7 +277,14 @@ class ReviewPage(QWidget):
             actions.addWidget(button)
         self.filter = QComboBox()
         self.filter.addItems(
-            ["Alle Versuche", "Zu prüfen", "Winkelwerte fehlen", *LABELS, "Ausgeschlossen"]
+            [
+                "Alle Versuche",
+                "Zu prüfen",
+                "Winkelwerte fehlen",
+                "Abweichung zur Automatik",
+                *LABELS,
+                "Ausgeschlossen",
+            ]
         )
         self.filter.currentTextChanged.connect(self.refresh)
         actions.addWidget(self.filter)
@@ -279,7 +296,13 @@ class ReviewPage(QWidget):
         )
         self.confirm_automatic_button.setEnabled(False)
         self.confirm_automatic_button.clicked.connect(self.confirm_automatic)
-        root.addWidget(self.confirm_automatic_button)
+        evaluation_actions = QHBoxLayout()
+        evaluation_actions.addWidget(self.confirm_automatic_button)
+        self.reanalysis_button = QPushButton("Automatik neu auswerten …")
+        self.reanalysis_button.setEnabled(False)
+        self.reanalysis_button.clicked.connect(self.reanalyse)
+        evaluation_actions.addWidget(self.reanalysis_button)
+        root.addLayout(evaluation_actions)
         media_actions = QHBoxLayout()
         self.delete_video_button = QPushButton("Prüfvideo löschen")
         self.delete_all_videos_button = QPushButton("Geprüfte Videos dieser Kampagne löschen")
@@ -332,14 +355,37 @@ class ReviewPage(QWidget):
         root.addWidget(self.details)
         angle_actions = QHBoxLayout()
         self.angle_review_button = QPushButton("Winkel aus Messbereich übernehmen …")
-        self.clear_angles_button = QPushButton("Winkelbereich zurücksetzen")
+        self.manual_angles_button = QPushButton("Winkel manuell festlegen …")
+        self.clear_angles_button = QPushButton("Winkelkorrektur zurücksetzen")
         self.angle_review_button.setEnabled(False)
+        self.manual_angles_button.setEnabled(False)
         self.clear_angles_button.setEnabled(False)
         self.angle_review_button.clicked.connect(self.review_angles)
+        self.manual_angles_button.clicked.connect(self.edit_manual_angles)
         self.clear_angles_button.clicked.connect(self.clear_angles)
         angle_actions.addWidget(self.angle_review_button)
+        angle_actions.addWidget(self.manual_angles_button)
         angle_actions.addWidget(self.clear_angles_button)
         root.addLayout(angle_actions)
+        self.manual_angle_editor = ManualAngleEditor(self.slider.value)
+        self.manual_angle_editor.submitted.connect(self.save_manual_angles)
+        root.addWidget(self.manual_angle_editor)
+        lift_actions = QHBoxLayout()
+        self.lift_details = QLabel()
+        self.lift_details.setWordWrap(True)
+        lift_actions.addWidget(self.lift_details, 1)
+        self.lift_peak_button = QPushButton("Zum Abhebemaximum")
+        self.lift_peak_button.clicked.connect(self.show_lift_peak)
+        lift_actions.addWidget(self.lift_peak_button)
+        self.lift_review_button = QPushButton("Abheben prüfen …")
+        self.lift_review_button.clicked.connect(self.review_lift)
+        lift_actions.addWidget(self.lift_review_button)
+        self.clear_lift_button = QPushButton("Abhebekorrektur zurücksetzen")
+        self.clear_lift_button.clicked.connect(self.clear_lift_review)
+        lift_actions.addWidget(self.clear_lift_button)
+        root.addLayout(lift_actions)
+        for action in (self.lift_peak_button, self.lift_review_button, self.clear_lift_button):
+            action.setEnabled(False)
 
     def open_campaign(self):
         path = QFileDialog.getExistingDirectory(self, "Kampagnenordner auswählen")
@@ -361,6 +407,7 @@ class ReviewPage(QWidget):
             selected = self.selected()
             selected_id = selected["trial_id"] if selected else None
             rows = list(DatasetReader([self.store]).rows(include_excluded=True))
+            self.reanalysis_button.setEnabled(bool(rows))
             self.confirm_automatic_button.setEnabled(
                 any(self.automatic_candidate(row) for row in rows)
             )
@@ -378,6 +425,7 @@ class ReviewPage(QWidget):
                 )
                 or wanted == row["label"]
                 or (wanted == "Winkelwerte fehlen" and row["angle_review_required"])
+                or (wanted == "Abweichung zur Automatik" and row["automatic_review_conflict"])
                 or (wanted == "Ausgeschlossen" and row["excluded"])
             ]
             self.table.blockSignals(True)
@@ -407,6 +455,11 @@ class ReviewPage(QWidget):
                         " · Winkelwerte fehlen: "
                         + (row["angle_review_error"] or "Kein verlässlicher Messbereich verfügbar")
                         if row["angle_review_required"]
+                        else ""
+                    )
+                    + (
+                        f" · Neue Automatik: {row['automatic_label']}. Prüfung vergleichen."
+                        if row["automatic_review_conflict"]
                         else ""
                     ),
                 ]
@@ -460,9 +513,18 @@ class ReviewPage(QWidget):
 
     def select(self):
         self.angle_review_button.setEnabled(False)
+        self.manual_angles_button.setEnabled(False)
+        self.manual_angle_editor.hide()
         self.clear_angles_button.setEnabled(False)
+        self.lift_details.clear()
+        self.lift_details.setStyleSheet("")
+        self.lift_peak_button.setEnabled(False)
+        self.lift_review_button.setEnabled(False)
+        self.clear_lift_button.setEnabled(False)
+        self.belt_reference_px = None
         if self.store is None:
             self.confirm_automatic_button.setEnabled(False)
+            self.reanalysis_button.setEnabled(False)
         if self.video_frames is not None:
             self.video_frames.close()
         self.video_frames = None
@@ -482,7 +544,8 @@ class ReviewPage(QWidget):
         if row["angle_review_required"]:
             self.details.setStyleSheet("color:#b91b1b;font-weight:bold")
         self.clear_angles_button.setEnabled(
-            row["outcome_source"] == "reviewed_interval" or bool(row["angle_review_error"])
+            row["outcome_source"] in {"reviewed_interval", "reviewed_points"}
+            or bool(row["angle_review_error"])
         )
         directory = self.store.trial_directory(row["trial_id"])
         self.delete_video_button.setEnabled(
@@ -501,7 +564,22 @@ class ReviewPage(QWidget):
                         else None
                     )
                 self.curve.set_rows(samples)
-            record = read_json(directory / "trial.json")
+            record = self.store.trial(row["trial_id"])
+            self.belt_reference_px = record.get("belt_lift", {}).get("reference_px")
+            self.show_lift_details(row, record)
+            point_info = ""
+            if row["outcome_source"] == "reviewed_points":
+                point_info = " · Winkel manuell festgelegt"
+                for key, name in (("peak", "Maximum"), ("final", "Endlage")):
+                    if (frame := row[f"outcome_{key}_frame"]) is not None:
+                        point_info += f" · {name}: Bild {frame}"
+            max_speed = row[f"outcome_{MAX_FIELD}"]
+            mean_speed = row[f"outcome_{MEAN_FIELD}"]
+            velocity_info = (
+                f" · Winkelgeschwindigkeit max. {max_speed:.1f} °/s · Mittel {mean_speed:.1f} °/s"
+                if max_speed is not None and mean_speed is not None
+                else ""
+            )
             self.details.setText(
                 f"Status: {record['status']} · Auflösung: {record.get('resolution') or 'offen'} · "
                 "Enddrehung: " + self.format_angle(row["outcome_rotation_deg"]) + " · "
@@ -519,13 +597,15 @@ class ReviewPage(QWidget):
                     if row["outcome_source"] == "reviewed_interval"
                     else ""
                 )
+                + point_info
+                + velocity_info
                 + (
                     " · Bereichsprüfung ungültig: " + row["angle_review_error"]
                     if row["angle_review_error"]
                     else ""
                 )
                 + (
-                    " · Winkelwerte fehlen – Messbereich prüfen."
+                    " · Winkelwerte fehlen – Messbereich oder Einzelbilder prüfen."
                     if row["angle_review_required"]
                     else ""
                 )
@@ -535,6 +615,7 @@ class ReviewPage(QWidget):
                 manifest = read_json(self.frame_directory / "manifest.json")
                 self.frames = manifest["frames"]
                 self.angle_review_button.setEnabled(len(self.frames) > 1)
+                self.manual_angles_button.setEnabled(bool(self.frames))
                 if row["outcome_source"] == "reviewed_interval":
                     self.curve.interval = (
                         self.frames[row["outcome_first_frame"] - 1]["timestamp"],
@@ -550,9 +631,10 @@ class ReviewPage(QWidget):
                             else "Prüfvideo nicht verfügbar: "
                             + (manifest["media"].get("error") or "")
                         )
-                        return
                 self.slider.setRange(0, max(0, len(self.frames) - 1))
                 self.slider.setEnabled(bool(self.frames))
+                peak = row["lift_peak_frame"]
+                self.lift_peak_button.setEnabled(peak is not None and 1 <= peak <= len(self.frames))
                 self.slider.setValue(0)
                 self.show_frame(0)
         except (OSError, ValueError, KeyError) as exc:
@@ -562,10 +644,112 @@ class ReviewPage(QWidget):
     def format_angle(value):
         return f"{value:.3f}°" if value is not None else "—"
 
+    def show_lift_details(self, row, record):
+        status = row["lift_status"]
+        details = "Abheben · " + STATUS_LABELS[status]
+        height = row["lift_height_px"]
+        if status == "lifted" and height is not None:
+            details += f" · Max. beobachteter Abstand {height:.1f} px"
+        if row["lift_source"] == "reviewed":
+            details += " · Manuell geprüft"
+        elif status == "unknown":
+            details += " · " + REASON_LABELS.get(row["automatic_lift_reason"], "")
+            self.lift_details.setStyleSheet("color:#b91b1b")
+        self.lift_details.setText(details)
+        self.lift_review_button.setEnabled(bool(record.get("clip") or record.get("finished_utc")))
+        self.clear_lift_button.setEnabled(row["lift_source"] == "reviewed")
+
+    def show_lift_peak(self):
+        row = self.selected()
+        if row and row["lift_peak_frame"] is not None:
+            self.slider.setValue(row["lift_peak_frame"] - 1)
+
+    def review_lift(self):
+        row = self.selected()
+        if row is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Abheben prüfen")
+        form = QFormLayout(dialog)
+        status = QComboBox()
+        for key in ("unknown", "contact", "lifted"):
+            status.addItem(STATUS_LABELS[key], key)
+        status.setCurrentIndex(max(0, status.findData(row["lift_status"])))
+        form.addRow("Beobachtung", status)
+        height = QDoubleSpinBox()
+        height.setDecimals(1)
+        height.setRange(0, 100000)
+        height.setSpecialValueText("Unbekannt")
+        height.setSuffix(" px")
+        height.setValue(row["lift_height_px"] or 0)
+        form.addRow("Maximaler Abstand", height)
+        peak = QSpinBox()
+        peak.setRange(0, len(self.frames))
+        peak.setSpecialValueText("Kein Bild")
+        peak.setValue(row["lift_peak_frame"] or 0)
+        peak_selection = QHBoxLayout()
+        peak_selection.addWidget(peak)
+        current = QPushButton("Aktuelles Bild übernehmen")
+        current.clicked.connect(lambda: peak.setValue(self.slider.value() + 1))
+        peak_selection.addWidget(current)
+        form.addRow("Bild des Maximums", peak_selection)
+
+        def update_fields():
+            lifted = status.currentData() == "lifted"
+            height.setEnabled(lifted)
+            peak.setEnabled(lifted and bool(self.frames))
+            current.setEnabled(lifted and bool(self.frames))
+
+        status.currentIndexChanged.connect(update_fields)
+        update_fields()
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            value = status.currentData()
+            self.save_lift_review(
+                row,
+                value,
+                height_px=(height.value() or None) if value == "lifted" else None,
+                peak_frame=peak.value() - 1 if value == "lifted" and peak.value() else None,
+            )
+
+    def clear_lift_review(self):
+        if row := self.selected():
+            self.save_lift_review(row, None)
+
+    def save_lift_review(self, row, status, **values):
+        index = self.slider.value()
+        try:
+            self.store.save_lift_review(row["trial_id"], status, **values)
+            self.refresh()
+            if self.frames:
+                self.slider.setValue(index)
+        except (OSError, ValueError, KeyError) as exc:
+            QMessageBox.warning(self, "Abheben prüfen", str(exc))
+
     def show_frame(self, index):
         if not 0 <= index < len(self.frames):
             return
         frame = self.frames[index]
+        measurement = frame["measurement"]
+        gap = measurement.get("belt_support_px")
+        clearance = (
+            f" · Bandabstand {gap - self.belt_reference_px:.1f} px"
+            if gap is not None and self.belt_reference_px is not None
+            else ""
+        )
+        self.frame_label.setText(
+            f"Bild {index + 1}/{len(self.frames)} · Frame-ID {frame.get('frame_id')} · "
+            f"Rohwinkel {measurement.get('angle_deg')}°{clearance}"
+        )
+        self.curve.marker = frame["timestamp"]
+        self.curve.update()
+        if self.video_frames is not None and not len(self.video_frames):
+            return
         try:
             data = (
                 self.video_frames[index]
@@ -589,12 +773,6 @@ class ReviewPage(QWidget):
                     Qt.TransformationMode.SmoothTransformation,
                 )
             )
-            self.frame_label.setText(
-                f"Bild {index + 1}/{len(self.frames)} · Frame-ID {frame.get('frame_id')} · "
-                f"Rohwinkel {frame['measurement'].get('angle_deg')}°"
-            )
-            self.curve.marker = frame["timestamp"]
-            self.curve.update()
         except (OSError, ValueError, KeyError) as exc:
             self.image_label.setText(str(exc))
 
@@ -621,6 +799,72 @@ class ReviewPage(QWidget):
             self.review_changed.emit(str(self.store.directory))
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Winkelwerte", str(exc))
+
+    def edit_manual_angles(self):
+        row = self.selected()
+        if row is None:
+            return
+        trial_id = row["trial_id"]
+        try:
+            self.manual_angle_editor.open(
+                self.store.angle_measurements(trial_id),
+                self.store.trial_classification(trial_id),
+                self.store.angle_review(trial_id),
+                row["outcome_max_rotation_deg"],
+                row["outcome_rotation_deg"],
+            )
+        except (OSError, ValueError, KeyError) as exc:
+            QMessageBox.warning(self, "Winkelwerte", str(exc))
+
+    def save_manual_angles(self, maximum, final, points):
+        row = self.selected()
+        if row is None:
+            return
+        trial_id, position = row["trial_id"], self.slider.value()
+        try:
+            self.store.save_manual_angles(trial_id, maximum, final, points)
+        except (OSError, ValueError, KeyError) as exc:
+            self.manual_angle_editor.status.setText(str(exc))
+            return
+        self.refresh()
+        if self.selected() and self.selected()["trial_id"] == trial_id:
+            self.slider.setValue(position)
+        self.review_changed.emit(str(self.store.directory))
+
+    def reanalyse(self):
+        if self.store is None:
+            return
+        options = (
+            "Positive Kameradrehung führt zum Ziel (+1)",
+            "Negative Kameradrehung führt zum Ziel (−1)",
+        )
+        try:
+            previous = self.store.automatic_reanalysis()
+            direction = previous.get(
+                "camera_direction", self.store.plan.classification.camera_direction
+            )
+            selected, accepted = QInputDialog.getItem(
+                self,
+                "Gespeicherte Versuche neu auswerten",
+                "Drehsinn für die automatische Neuauswertung wählen. "
+                "Manuelle Prüfentscheidungen bleiben erhalten.",
+                options,
+                0 if direction == 1 else 1,
+                False,
+            )
+            if not accepted:
+                return
+            counts = self.store.reanalyse(1 if selected == options[0] else -1)
+        except (OSError, ValueError, KeyError) as exc:
+            QMessageBox.warning(self, "Neuauswertung fehlgeschlagen", str(exc))
+            return
+        self.refresh()
+        self.review_changed.emit(str(self.store.directory))
+        summary = " · ".join(f"{label}: {counts[label]}" for label in LABELS)
+        self.details.setText(
+            f"Neue automatische Auswertung · {summary} · Zu prüfen: {counts['uncertain']} · "
+            f"Abweichende Prüfentscheidungen: {counts['review_conflicts']}"
+        )
 
     def quick_review(self, trial_id, label):
         index = next((i for i, row in enumerate(self.records) if row["trial_id"] == trial_id), None)

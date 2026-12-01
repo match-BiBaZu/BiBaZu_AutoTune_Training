@@ -37,10 +37,31 @@ def config(**kwargs):
     "final,label", [(0, "not_flipped"), (90, "flipped"), (180, "overflipped"), (360, "overflipped")]
 )
 def test_v2_preserves_wraps_and_endpoint_classification(final, label):
-    result, _ = evaluate(measurements(final), config())
+    result, _ = evaluate(measurements(final), config(algorithm_version=2))
     assert result["algorithm_version"] == 2
     assert result["label"] == label
     assert result["rotation_deg"] == pytest.approx(final)
+
+
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_max_rotation_measures_both_directions_but_overshoot_is_goal_directed(version):
+    rows = measurements(-200)
+    for row in rows[-31:]:
+        row["angle_deg"] = 0.0  # Settled at -180° after reaching -200°.
+    cfg = ClassificationConfig(180, observable_confirmed=True, algorithm_version=version)
+    opposite, _ = evaluate(rows, cfg)
+    assert opposite["rotation_deg"] == pytest.approx(-180)
+    assert opposite["max_rotation_deg"] == pytest.approx(200)
+    assert opposite["max_target_rotation_deg"] == pytest.approx(0)
+    assert opposite["overshoot_deg"] == pytest.approx(0)
+    assert opposite["label"] == "not_flipped"
+
+    forward, _ = evaluate(rows, replace(cfg, camera_direction=-1))
+    assert forward["rotation_deg"] == pytest.approx(180)
+    assert forward["max_rotation_deg"] == pytest.approx(200)
+    assert forward["max_target_rotation_deg"] == pytest.approx(200)
+    assert forward["overshoot_deg"] == pytest.approx(20)
+    assert forward["label"] == "flipped"
 
 
 @pytest.mark.parametrize("invalid", [False, True])
@@ -100,6 +121,110 @@ def test_unsettled_valid_motion_cannot_be_trimmed_away_as_unusable_suffix():
     assert "no_stable_final_pose" in result["reasons"]
 
 
+def rotation_with_late_tracking_break():
+    rows = measurements(-180)
+    stamp, frame = rows[-1]["timestamp"], rows[-1]["frame_id"]
+    rows.extend(
+        {
+            **rows[-1],
+            "timestamp": stamp + 0.03 + 0.01 * i,
+            "frame_id": frame + 2 + i,
+        }
+        for i in range(22)
+    )
+    return rows
+
+
+def test_v3_uses_fully_observed_end_before_late_tracking_break():
+    rows = rotation_with_late_tracking_break()
+    cfg = ClassificationConfig(180, camera_direction=-1, observable_confirmed=True)
+    previous, _ = evaluate(rows, replace(cfg, algorithm_version=2))
+    assert previous["label"] is None
+    result, samples = evaluate(rows, cfg)
+    assert result["label"] == "flipped"
+    assert result["rotation_deg"] == pytest.approx(180)
+    assert result["analysis_end_timestamp"] < rows[-1]["timestamp"]
+    assert "resting_suffix_ignored" in result["warnings"]
+    assert len(samples) == len(rows)
+    opposite, _ = evaluate(rows, replace(cfg, camera_direction=1))
+    assert opposite["label"] == "not_flipped"
+    assert "opposite_target_rotation" in opposite["warnings"]
+
+
+@pytest.mark.parametrize("tail_problem", ["new_motion", "long_gap", "part_returned"])
+def test_v3_keeps_an_ambiguous_late_motion_under_review(tail_problem):
+    rows = rotation_with_late_tracking_break()
+    if tail_problem == "new_motion":
+        for i, row in enumerate(rows[-20:]):
+            row["angle_deg"] = i * 3
+    elif tail_problem == "long_gap":
+        for row in rows[-22:]:
+            row["timestamp"] += 0.3
+    else:
+        rows[-22].update(present=False, angle_deg=None)
+    cfg = ClassificationConfig(180, camera_direction=-1, observable_confirmed=True)
+    result, _ = evaluate(rows, cfg)
+    assert result["quality"] == "review_required"
+
+
+def test_saved_reanalysis_preserves_review_decisions_and_original_records(plan_assets, tmp_path):
+    from bibazu_autotune_training.dataset import DatasetReader
+
+    plan, assets = plan_assets
+    plan = replace(
+        plan,
+        classification=ClassificationConfig(180, observable_confirmed=True, algorithm_version=2),
+    )
+    store = CampaignStore.create(tmp_path / "campaigns", plan, assets=assets)
+    trials = []
+    for slot in range(2):
+        trial_id = uuid4().hex
+        directory = store.trial_directory(trial_id)
+        rows = rotation_with_late_tracking_break()
+        original, _ = evaluate(rows, plan.classification)
+        store.save_trial(
+            {
+                "trial_id": trial_id,
+                "slot": slot,
+                "point_index": 0,
+                "repetition": slot + 1,
+                "status": "completed",
+                "resolution": "uncertain",
+                "clip": "clip",
+                "created_utc": f"2026-11-26T12:00:0{slot}Z",
+                "requested_parameters": plan.parameters_at(plan.points()[0]),
+                "evaluation": original,
+            }
+        )
+        atomic_json(
+            directory / "clip/manifest.json",
+            {
+                "schema_version": 2,
+                "stop_reason": "part_left",
+                "frame_count": len(rows),
+                "metadata": {"run_id": store.campaign_id, "trial_id": trial_id},
+                "frames": [
+                    {"timestamp": row["timestamp"], "frame_id": row["frame_id"], "measurement": row}
+                    for row in rows
+                ],
+            },
+        )
+        trials.append(trial_id)
+    store.annotate(trials[0], "not_flipped", False, "Sichtprüfung")
+    originals = {path: path.read_bytes() for path in store.directory.rglob("*.json")}
+    assert len(store.pending_repeats()) == 1
+
+    counts = store.reanalyse(-1)
+    assert counts == {"flipped": 2, "review_conflicts": 1}
+    data = list(DatasetReader([CampaignStore(store.directory)]).rows())
+    assert [row["label"] for row in data] == ["not_flipped", "flipped"]
+    assert data[0]["automatic_review_conflict"]
+    assert data[1]["outcome_rotation_deg"] == pytest.approx(180)
+    assert data[1]["evaluation_version"] == 3
+    assert not store.pending_repeats()
+    assert all(path.read_bytes() == content for path, content in originals.items())
+
+
 @pytest.mark.parametrize("final", [90, 180, 360])
 def test_memory_abort_after_observed_rotation_and_long_final_pose_can_be_valid(final):
     result, _ = evaluate(
@@ -152,7 +277,7 @@ def test_old_plan_documents_keep_v1_and_unfiltered_presence(plan_assets):
     old = ExperimentPlan.from_dict(document)
     assert old.classification.algorithm_version == 1
     assert old.presence_confirm_seconds is None
-    assert ExperimentPlan.from_dict(plan.to_dict()).classification.algorithm_version == 2
+    assert ExperimentPlan.from_dict(plan.to_dict()).classification.algorithm_version == 3
 
 
 def test_disabled_new_camera_guard_does_not_invalidate_legacy_camera_signature():

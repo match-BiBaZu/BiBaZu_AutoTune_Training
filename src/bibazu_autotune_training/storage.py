@@ -10,15 +10,18 @@ import os
 import re
 import shutil
 import uuid
-from dataclasses import asdict
+from collections import Counter
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
 from bibazu_autotune.engine import atomic_json
 
 from . import SCHEMA_VERSION
+from .angular_velocity import angular_velocity
+from .belt_lift import evaluate_lift
 from .classification import evaluate
-from .models import ExperimentPlan, ReviewAnnotation, current_review_reason
+from .models import ExperimentPlan, ReviewAnnotation, current_review_reason, finite
 
 
 class InsufficientSpaceError(OSError):
@@ -41,7 +44,7 @@ def inside(root, relative):
     return path
 
 
-def write_samples(path, samples):
+def write_samples(path, samples, *, include_lift=False):
     fields = [
         "timestamp",
         "frame_id",
@@ -57,12 +60,37 @@ def write_samples(path, samples):
         "area",
         "processing_ms",
     ]
+    if include_lift:
+        fields.extend(("belt_support_px", "belt_gap_px"))
     temporary = path.with_suffix(".csv.tmp")
     with temporary.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(samples)
     temporary.replace(path)
+
+
+def evaluate_capture(rows, config, manifest, record, *, measure_angular_velocity=False):
+    manifest = manifest or {}
+    stop = manifest.get("stop_reason", record.get("stop_reason"))
+    completed = (
+        bool(manifest)
+        and record["status"] == "completed"
+        and not manifest.get("aborted")
+        and manifest.get("stop_reason") == "part_left"
+    )
+    if record["status"] == "aborted" or record.get("error"):
+        stop = None  # Never treat an external cancellation or IO error as a memory cutoff.
+    evaluation, samples = evaluate(
+        rows,
+        config,
+        completed=completed,
+        dropped_frames=manifest.get("dropped_frames", 0),
+        stop_reason=stop,
+    )
+    if measure_angular_velocity:
+        evaluation.update(angular_velocity(evaluation, samples))
+    return evaluation, samples
 
 
 class CampaignStore:
@@ -227,11 +255,99 @@ class CampaignStore:
         if shutil.disk_usage(self.directory).free < 1024**3:
             raise InsufficientSpaceError("Weniger als 1 GiB freier Speicher: Aufnahme pausiert.")
 
+    def automatic_reanalysis(self):
+        path = self.directory / "automatic_reanalysis.json"
+        if not path.is_file():
+            return {}
+        document = read_json(path)
+        if (
+            not isinstance(document, dict)
+            or document.get("schema_version") != 1
+            or document.get("camera_direction") not in (-1, 1)
+            or not isinstance(document.get("evaluations"), dict)
+        ):
+            raise ValueError("Unbekanntes Format der automatischen Neuauswertung.")
+        return document
+
+    @staticmethod
+    def with_reanalysis(record, analysis):
+        result = analysis.get("evaluations", {}).get(record["trial_id"])
+        if result is not None:
+            record.update(
+                evaluation=result,
+                reanalysis_camera_direction=analysis["camera_direction"],
+                resolution="accepted" if result["quality"] == "valid" else "uncertain",
+            )
+        return record
+
+    def trial(self, trial_id):
+        return self.with_reanalysis(
+            read_json(self.trial_directory(trial_id) / "trial.json"), self.automatic_reanalysis()
+        )
+
     def trials(self):
+        analysis = self.automatic_reanalysis()
         return sorted(
-            (read_json(path) for path in self.directory.glob("trials/*/trial.json")),
+            (
+                self.with_reanalysis(read_json(path), analysis)
+                for path in self.directory.glob("trials/*/trial.json")
+            ),
             key=lambda row: (row["created_utc"], row["trial_id"]),
         )
+
+    def reanalyse(self, camera_direction):
+        config = replace(
+            self.plan.classification, algorithm_version=3, camera_direction=camera_direction
+        )
+        config.validate()
+        evaluations, counts = {}, Counter()
+        for record in self.trials():
+            if (
+                record.get("resolution") not in {"accepted", "uncertain"}
+                or record["status"] not in {"completed", "failed"}
+                or not record.get("clip")
+            ):
+                continue
+            key = record["trial_id"]
+            manifest, rows = self.recorded_angles(key)
+            evaluation, _ = evaluate_capture(
+                rows,
+                config,
+                manifest,
+                record,
+                measure_angular_velocity=self.plan.measure_angular_velocity,
+            )
+            evaluations[key] = evaluation
+            counts[evaluation["label"] or "uncertain"] += 1
+            annotation = self.annotation(key)
+            if (
+                annotation
+                and not annotation["excluded"]
+                and evaluation["label"] is not None
+                and annotation["label"] is not None
+                and annotation["label"] != evaluation["label"]
+            ):
+                counts["review_conflicts"] += 1
+        if not evaluations:
+            raise ValueError(
+                "Keine abgeschlossenen Versuche mit gespeicherten Messwerten vorhanden."
+            )
+        atomic_json(
+            self.directory / "automatic_reanalysis.json",
+            {
+                "schema_version": 1,
+                "created_utc": utc_now(),
+                "camera_direction": camera_direction,
+                "evaluations": evaluations,
+            },
+        )
+        return counts
+
+    def trial_classification(self, trial_id):
+        analysis = self.automatic_reanalysis()
+        if trial_id in analysis.get("evaluations", {}):
+            return replace(self.plan.classification, camera_direction=analysis["camera_direction"])
+        return self.plan.classification
 
     def next_slot(self):
         # Trial records are authoritative: a crash between record and checkpoint is harmless.
@@ -357,26 +473,36 @@ class CampaignStore:
                 }
                 for frame in frames
             ]
-        completed = (
-            bool(manifest)
-            and result["status"] == "completed"
-            and (not manifest.get("aborted") and manifest.get("stop_reason") == "part_left")
-        )
-        dropped = (manifest or {}).get("dropped_frames", 0)
-        evaluation_stop_reason = (manifest or {}).get("stop_reason", result.get("stop_reason"))
-        if result["status"] == "aborted" or result.get("error"):
-            # External cancellation or IO errors must never become accepted memory cutoffs.
-            evaluation_stop_reason = None
-        evaluation, samples = evaluate(
+        plan = self.plan
+        evaluation, samples = evaluate_capture(
             rows,
-            self.plan.classification,
-            completed=completed,
-            dropped_frames=dropped,
-            stop_reason=evaluation_stop_reason,
+            plan.classification,
+            manifest,
+            record,
+            measure_angular_velocity=plan.measure_angular_velocity,
         )
         record["evaluation"] = evaluation
+        record["belt_lift"], gaps = evaluate_lift(
+            rows,
+            plan,
+            completed=(
+                record["status"] == "completed"
+                and not record.get("error")
+                and manifest is not None
+                and manifest.get("stop_reason") == "part_left"
+                and not manifest.get("aborted")
+                and not manifest.get("dropped_frames")
+            ),
+        )
+        if plan.measure_belt_lift:
+            for row, sample, gap in zip(rows, samples, gaps, strict=True):
+                sample.update(belt_support_px=row.get("belt_support_px"), belt_gap_px=gap)
         record["resolution"] = None
-        write_samples(self.trial_directory(record["trial_id"]) / "measurements.csv", samples)
+        write_samples(
+            self.trial_directory(record["trial_id"]) / "measurements.csv",
+            samples,
+            include_lift=plan.measure_belt_lift,
+        )
         self.save_trial(record)
         return record
 
@@ -398,6 +524,9 @@ class CampaignStore:
         atomic_json(path, document)
 
     def angle_measurements(self, trial_id):
+        return self.recorded_angles(trial_id)[1]
+
+    def recorded_angles(self, trial_id):
         directory = self.trial_directory(trial_id)
         record = read_json(directory / "trial.json")
         if not record.get("clip"):
@@ -412,7 +541,7 @@ class CampaignStore:
         frames = manifest["frames"]
         if manifest.get("frame_count") != len(frames):
             raise ValueError("Messreihe ist unvollständig.")
-        return [
+        return manifest, [
             {
                 **frame["measurement"],
                 "timestamp": frame["timestamp"],
@@ -438,7 +567,10 @@ class CampaignStore:
         if selection_method not in {"manual_interval", "automatic_after_label_review"}:
             raise ValueError("Unbekannte Messbereichsauswahl.")
         rows = self.angle_measurements(trial_id)
-        evaluation = interval_evaluation(rows, self.plan.classification, first, last)
+        config = self.trial_classification(trial_id)
+        evaluation = interval_evaluation(
+            rows, config, first, last, measure_angular_velocity=self.plan.measure_angular_velocity
+        )
         entry = {
             "first_frame_index": first,
             "last_frame_index": last,
@@ -448,12 +580,42 @@ class CampaignStore:
             "evaluation": evaluation,
             "reason": reason.strip(),
             "cleared": False,
-            "classification": asdict(self.plan.classification),
+            "classification": asdict(config),
             "complete_event_confirmed": selection_method == "manual_interval",
             "selection_method": selection_method,
             "reviewed_label": reviewed_label,
         }
         self._save_angle_review(trial_id, entry)
+
+    def save_manual_angles(self, trial_id, maximum, final, points):
+        from .classification_v2 import valid
+        from .review_angles import fingerprint, manual_angles
+
+        evaluation = manual_angles(maximum, final)
+        rows = self.angle_measurements(trial_id)
+        reference, peak, end = (points[key] for key in ("initial", "peak", "final"))
+        frames = [index for index in (reference, peak, end) if index is not None]
+        if any(type(index) is not int or not 0 <= index < len(rows) for index in frames):
+            raise ValueError("Ausgewähltes Bild liegt außerhalb der Messreihe.")
+        if reference is not None and not valid(rows[reference]):
+            raise ValueError("Ausgewählte Ausgangslage hat keinen gültigen Winkel.")
+        if reference is not None and any(i <= reference for i in (peak, end) if i is not None):
+            raise ValueError("Maximal- und Endpunkt müssen nach der Ausgangslage liegen.")
+        if peak is not None and end is not None and peak > end:
+            raise ValueError("Der Maximalpunkt muss vor oder am Endpunkt liegen.")
+        self._save_angle_review(
+            trial_id,
+            {
+                "point_frames": {"initial": reference, "peak": peak, "final": end},
+                "measurement_sha256": fingerprint(rows),
+                "evaluation": evaluation,
+                "classification": asdict(self.trial_classification(trial_id)),
+                "reason": "Maximal- und Enddrehung manuell festgelegt",
+                "cleared": False,
+                "complete_event_confirmed": False,
+                "selection_method": "manual_points",
+            },
+        )
 
     def ensure_review_angles(self, trial_id):
         from .review_angles import automatic_interval, complete_angles, interval_evaluation
@@ -464,14 +626,15 @@ class CampaignStore:
         existing = self.angle_review(trial_id)
         if existing and existing["usable"]:
             return
-        record = read_json(self.trial_directory(trial_id) / "trial.json")
+        record = self.trial(trial_id)
         evaluation = record.get("evaluation", {})
         if not existing and evaluation.get("quality") == "valid" and complete_angles(evaluation):
             return
         try:
             rows = self.angle_measurements(trial_id)
-            first, last = automatic_interval(rows, self.plan.classification)
-            result = interval_evaluation(rows, self.plan.classification, first, last)
+            config = self.trial_classification(trial_id)
+            first, last = automatic_interval(rows, config)
+            result = interval_evaluation(rows, config, first, last)
             if result["label"] != annotation["label"]:
                 raise ValueError(
                     "Winkel im gefundenen Bereich passen nicht zur bestätigten Flipklasse."
@@ -518,7 +681,7 @@ class CampaignStore:
         atomic_json(path, document)
 
     def angle_review(self, trial_id):
-        from .review_angles import fingerprint
+        from .review_angles import complete_angles, fingerprint, interval_evaluation, manual_angles
 
         path = self.trial_directory(trial_id) / "angle_reviews.json"
         if not path.exists():
@@ -527,6 +690,14 @@ class CampaignStore:
         if entry.get("cleared"):
             return None
         if entry.get("search_error"):
+            record = self.trial(trial_id)
+            evaluation = record.get("evaluation", {})
+            if (
+                "reanalysis_camera_direction" in record
+                and evaluation.get("quality") == "valid"
+                and complete_angles(evaluation)
+            ):
+                return None
             return {**entry, "usable": False, "error": entry["search_error"]}
         try:
             if entry.get("selection_method") == "automatic_after_label_review":
@@ -535,10 +706,42 @@ class CampaignStore:
                     raise ValueError(
                         "Flipklasse wurde seit der automatischen Bereichssuche geändert."
                     )
-            if entry["classification"] != asdict(self.plan.classification):
+            config = self.trial_classification(trial_id)
+            stored_config = entry["classification"]
+            manual_points = entry.get("selection_method") == "manual_points"
+            matching_config = stored_config in (asdict(config), asdict(self.plan.classification))
+            if manual_points:
+                matching_config = stored_config == {
+                    **asdict(config),
+                    "camera_direction": stored_config["camera_direction"],
+                }
+            if not matching_config:
                 raise ValueError("Auswertekonfiguration wurde seit der Bereichsprüfung geändert.")
-            if fingerprint(self.angle_measurements(trial_id)) != entry["measurement_sha256"]:
+            rows = self.angle_measurements(trial_id)
+            if fingerprint(rows) != entry["measurement_sha256"]:
                 raise ValueError("Winkelmessreihe wurde seit der Bereichsprüfung geändert.")
+            if manual_points:
+                saved = entry["evaluation"]
+                change = stored_config["camera_direction"] * config.camera_direction
+                entry = {
+                    **entry,
+                    "evaluation": manual_angles(
+                        saved["max_rotation_deg"],
+                        saved["rotation_deg"] * change,
+                    ),
+                }
+            elif (
+                stored_config["camera_direction"] != config.camera_direction
+                or "max_target_rotation_deg" not in entry["evaluation"]
+            ):
+                evaluation = interval_evaluation(
+                    rows,
+                    config,
+                    entry["first_frame_index"],
+                    entry["last_frame_index"],
+                    measure_angular_velocity=self.plan.measure_angular_velocity,
+                )
+                entry = {**entry, "evaluation": evaluation}
         except (OSError, ValueError, KeyError) as exc:
             return {**entry, "usable": False, "error": str(exc)}
         return {**entry, "usable": True}
@@ -550,3 +753,38 @@ class CampaignStore:
         annotation = read_json(path)["history"][-1]
         annotation["reason"] = current_review_reason(annotation["reason"], annotation["excluded"])
         return annotation
+
+    def save_lift_review(self, trial_id, status, *, height_px=None, peak_frame=None):
+        self.trial(trial_id)
+        if status not in (None, "unknown", "contact", "lifted"):
+            raise ValueError("Ungültige Bewertung für Abheben.")
+        if height_px is not None:
+            if status != "lifted":
+                raise ValueError("Eine Abhebehöhe ist nur bei Abheben zulässig.")
+            finite(height_px, "Abhebehöhe [px]", 0.1, 100000)
+        if peak_frame is not None:
+            if status != "lifted" or type(peak_frame) is not int:
+                raise ValueError("Ungültiges Bild für die maximale Abhebehöhe.")
+            _, rows = self.recorded_angles(trial_id)
+            if not 0 <= peak_frame < len(rows):
+                raise ValueError("Bild liegt außerhalb des Versuchs.")
+        path = self.trial_directory(trial_id) / "lift_reviews.json"
+        document = read_json(path) if path.exists() else {"schema_version": 1, "history": []}
+        entry = {
+            "status": status,
+            "height_px": 0.0 if status == "contact" else height_px,
+            "peak_frame": peak_frame,
+        }
+        history = document["history"]
+        if history and all(history[-1][key] == value for key, value in entry.items()):
+            return
+        history.append({**entry, "created_utc": utc_now()})
+        atomic_json(path, document)
+
+    def lift_review(self, trial_id):
+        path = self.trial_directory(trial_id) / "lift_reviews.json"
+        if path.exists():
+            entry = read_json(path)["history"][-1]
+            if entry["status"] is not None:
+                return entry
+        return None

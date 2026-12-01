@@ -92,6 +92,11 @@ def save_example(store, point, label, *, confirmed=True, reviewed=False, exclude
                 "label": None if reviewed else label,
                 "rotation_deg": None,
                 "max_rotation_deg": None,
+                **(
+                    {"max_angular_velocity_deg_s": 500.0, "mean_angular_velocity_deg_s": 400.0}
+                    if store.plan.measure_angular_velocity and not reviewed
+                    else {}
+                ),
             },
         }
     )
@@ -101,7 +106,10 @@ def save_example(store, point, label, *, confirmed=True, reviewed=False, exclude
 
 def test_train_four_parts_and_use_the_model_on_another_geometry(plan_assets, tmp_path):
     plan, _ = plan_assets
-    stores = [campaign_for_part(tmp_path, plan, index) for index in range(3)]
+    stores = [
+        campaign_for_part(tmp_path, replace(plan, measure_angular_velocity=index == 1), index)
+        for index in range(3)
+    ]
     stores.append(
         campaign_for_part(tmp_path, plan, 3, outcomes=("not_flipped", "flipped", "flipped"))
     )

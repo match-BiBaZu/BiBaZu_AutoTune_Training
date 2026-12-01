@@ -1,32 +1,108 @@
 """Direct video capture, media-only deletion and low-space behavior."""
 
+import csv
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from bibazu_autotune.clients import ApiFailure
 from test_experiments import experiment as experiment
 from test_experiments import plan_assets as plan_assets
 
+from bibazu_autotune_training.angular_velocity import MAX_FIELD, MEAN_FIELD
 from bibazu_autotune_training.dataset import DatasetReader
+from bibazu_autotune_training.models import ExperimentPlan
 from bibazu_autotune_training.storage import read_json
 from bibazu_autotune_training.video import VideoFrames
 
 
-def compact(experiment, plan_assets, tmp_path):
+def compact(experiment, plan_assets, tmp_path, **settings):
     runner, pressure, vision, clock, until, events = experiment
     runner.end_campaign(False, runner.store.directory)
     runner.connect()
     until("ready")
     plan, assets = plan_assets
-    runner.create(
-        tmp_path / "compact", replace(plan, storage_profile="review_video_v1"), assets, {}
-    )
+    plan = replace(plan, storage_profile="review_video_v1", **settings)
+    runner.create(tmp_path / "compact", plan, assets, {})
     until("gate")
     runner.confirm()
     until("waiting")
     runner.conveyor(True)
     until("gate")
     return runner.store
+
+
+def test_record_and_review_optional_lift(experiment, plan_assets, tmp_path):
+    store = compact(
+        experiment, plan_assets, tmp_path, measure_belt_lift=True, belt_lift_threshold_px=2.0
+    )
+    record = store.trials()[0]
+    trial_id = record["trial_id"]
+    directory = store.trial_directory(trial_id)
+    assert store.plan.belt_lift_threshold_px == 2
+    assert record["belt_lift"]["status"] == "contact"
+    assert "belt_support_px,belt_gap_px" in (directory / "measurements.csv").read_text()
+    store.save_lift_review(trial_id, "lifted", peak_frame=10)
+    store.save_lift_review(trial_id, "lifted", peak_frame=10)
+    assert len(read_json(directory / "lift_reviews.json")["history"]) == 1
+    row = next(DatasetReader([store]).rows())
+    assert row["lift_source"] == "reviewed"
+    assert row["lift_status"] == "lifted"
+    assert row["lift_height_px"] is None
+    assert row["lift_peak_frame"] == 11
+    assert row["automatic_lift_status"] == "contact"
+    assert row["label"] == record["evaluation"]["label"]
+    assert store.annotation(trial_id) is None
+    csv_path = tmp_path / "results.csv"
+    assert DatasetReader([store]).export_csv(csv_path) == 2
+    assert "automatic_lift_height_px" in csv_path.read_text(encoding="utf-8-sig").splitlines()[0]
+    store.save_lift_review(trial_id, None)
+    assert next(DatasetReader([store]).rows())["lift_source"] == "automatic"
+
+
+def test_older_cameras_and_plans_still_work_with_lift_off(experiment, monkeypatch):
+    runner, _, vision, _, _, _ = experiment
+    capabilities = vision.capabilities()
+    capabilities.pop("belt_lift_measurement_v1")
+    monkeypatch.setattr(vision, "capabilities", lambda: capabilities)
+    saved = runner.store.plan.to_dict()
+    saved.pop("measure_belt_lift")
+    saved.pop("belt_lift_threshold_px")
+    saved.pop("measure_angular_velocity")
+    plan = ExperimentPlan.from_dict(saved)
+    assert not plan.measure_belt_lift
+    assert not plan.measure_angular_velocity
+    assert plan.belt_lift_threshold_px == 3
+    runner.check_capture_support(plan)
+    with pytest.raises(ApiFailure, match="Abhebeerkennung"):
+        runner.check_capture_support(replace(plan, measure_belt_lift=True))
+
+
+def test_velocity_follows_the_measured_range_in_review_and_export(
+    experiment, plan_assets, tmp_path
+):
+    store = compact(experiment, plan_assets, tmp_path, measure_angular_velocity=True)
+    stored = store.trials()
+    trial_id = stored[0]["trial_id"]
+    automatic = stored[0]["evaluation"]
+    fields = (f"outcome_{MAX_FIELD}", f"outcome_{MEAN_FIELD}")
+    outcomes = [automatic[MAX_FIELD], automatic[MEAN_FIELD]]
+    assert outcomes == pytest.approx([281.25, 281.25], rel=0.025)
+    directory = store.trial_directory(trial_id)
+    original = (directory / "trial.json").read_bytes()
+    rows = store.angle_measurements(trial_id)
+    store.save_angle_review(trial_id, 0, len(rows) - 1, "Vollständige Bewegung geprüft")
+    exported = tmp_path / "velocity.csv"
+    assert DatasetReader([store]).export_csv(exported) == 2
+    with exported.open(encoding="utf-8-sig", newline="") as stream:
+        row = next(row for row in csv.DictReader(stream) if row["trial_id"] == trial_id)
+    assert [float(row[key]) for key in fields] == pytest.approx(outcomes)
+    store.save_manual_angles(trial_id, 95, 90, {"initial": None, "peak": None, "final": None})
+    reviewed = next(row for row in DatasetReader([store]).rows() if row["trial_id"] == trial_id)
+    assert [reviewed[key] for key in fields] == [None, None]
+    assert reviewed["label"] == automatic["label"]
+    assert not reviewed["excluded"]
+    assert (directory / "trial.json").read_bytes() == original
 
 
 def test_compact_capture_is_not_copied_and_deletion_preserves_training_data(

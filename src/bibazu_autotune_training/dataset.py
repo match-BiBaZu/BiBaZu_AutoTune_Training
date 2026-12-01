@@ -6,6 +6,7 @@ import csv
 import json
 from pathlib import Path
 
+from .angular_velocity import MAX_FIELD, MEAN_FIELD
 from .review_angles import complete_angles
 from .storage import CampaignStore
 
@@ -32,6 +33,13 @@ class DatasetReader:
     def rows(self, *, include_excluded=False):
         for store in self.stores:
             plan = store.plan
+            if plan.measure_belt_lift:
+                missing_lift = {"status": "unknown", "reason": "no_reference"}
+            else:
+                status = (
+                    "disabled" if "measure_belt_lift" in store.manifest["plan"] else "not_recorded"
+                )
+                missing_lift = {"status": status}
             snapshot = plan.snapshot
             features = flatten_scalars(
                 {
@@ -64,11 +72,25 @@ class DatasetReader:
                     if angle_review and angle_review["usable"]
                     else evaluation
                 )
+                reviewed_angles = bool(angle_review and angle_review["usable"])
+                method = (
+                    angle_review.get("selection_method", "manual_interval")
+                    if reviewed_angles
+                    else "automatic"
+                )
+                points = angle_review.get("point_frames", {}) if reviewed_angles else {}
+                selected_frames = {key: points.get(key) for key in ("initial", "peak", "final")}
+                interval = reviewed_angles and method != "manual_points"
                 label = annotation["label"] if annotation else evaluation.get("label")
                 excluded = annotation["excluded"] if annotation else False
                 angle_error = angle_review.get("error", "") if angle_review else ""
                 if excluded and not include_excluded:
                     continue
+                automatic_lift = record.get("belt_lift", missing_lift)
+                lift_review = store.lift_review(record["trial_id"])
+                lift = lift_review or automatic_lift
+                peak = lift.get("peak_frame")
+                automatic_peak = automatic_lift.get("peak_frame")
                 array = record["requested_parameters"]["arrays"][plan.array_index - 1]
                 readback = record.get("readback_parameters", {}).get("arrays", [])
                 actual = next((a for a in readback if a["index"] == plan.array_index), {})
@@ -105,6 +127,14 @@ class DatasetReader:
                     else None,
                     "label": label,
                     "automatic_label": evaluation.get("label"),
+                    "automatic_review_conflict": bool(
+                        "reanalysis_camera_direction" in record
+                        and annotation
+                        and not excluded
+                        and label is not None
+                        and evaluation.get("label") is not None
+                        and label != evaluation["label"]
+                    ),
                     "quality": evaluation.get("quality", "review_required"),
                     "quality_reasons": ";".join(evaluation.get("reasons", [])),
                     "quality_warnings": ";".join(evaluation.get("warnings", [])),
@@ -112,12 +142,35 @@ class DatasetReader:
                     "reviewed": annotation is not None,
                     "excluded": excluded,
                     "review_reason": annotation["reason"] if annotation else "",
+                    "lift_status": lift["status"],
+                    "lift_height_px": lift.get("height_px"),
+                    "lift_peak_frame": peak + 1 if peak is not None else None,
+                    "lift_source": "reviewed"
+                    if lift_review
+                    else "automatic"
+                    if automatic_lift["status"] not in {"disabled", "not_recorded"}
+                    else None,
+                    "automatic_lift_status": automatic_lift["status"],
+                    "automatic_lift_height_px": automatic_lift.get("height_px"),
+                    "automatic_lift_peak_frame": automatic_peak + 1
+                    if automatic_peak is not None
+                    else None,
+                    "automatic_lift_reason": automatic_lift.get("reason"),
+                    "lift_threshold_px": automatic_lift.get("threshold_px"),
                     "outcome_rotation_deg": angles.get("rotation_deg"),
                     "outcome_max_rotation_deg": angles.get("max_rotation_deg"),
+                    f"outcome_{MAX_FIELD}": angles.get(MAX_FIELD)
+                    if plan.measure_angular_velocity
+                    else None,
+                    f"outcome_{MEAN_FIELD}": angles.get(MEAN_FIELD)
+                    if plan.measure_angular_velocity
+                    else None,
                     "automatic_outcome_rotation_deg": evaluation.get("rotation_deg"),
                     "automatic_outcome_max_rotation_deg": evaluation.get("max_rotation_deg"),
                     "outcome_source": "reviewed_interval"
-                    if angle_review and angle_review["usable"]
+                    if interval
+                    else "reviewed_points"
+                    if reviewed_angles
                     else "automatic",
                     "angle_review_error": angle_error,
                     "angle_values_complete": complete_angles(angles),
@@ -127,17 +180,17 @@ class DatasetReader:
                         and not excluded
                         and (not complete_angles(angles) or angle_error)
                     ),
-                    "outcome_selection_method": angle_review.get(
-                        "selection_method", "manual_interval"
-                    )
-                    if angle_review and angle_review["usable"]
-                    else "automatic",
+                    "outcome_selection_method": method,
                     "outcome_first_frame": angle_review["first_frame_index"] + 1
-                    if angle_review and angle_review["usable"]
+                    if interval
                     else None,
                     "outcome_last_frame": angle_review["last_frame_index"] + 1
-                    if angle_review and angle_review["usable"]
+                    if interval
                     else None,
+                    **{
+                        f"outcome_{key}_frame": index + 1 if index is not None else None
+                        for key, index in selected_frames.items()
+                    },
                 }
 
     def classifier_rows(self):

@@ -96,6 +96,7 @@ class DemoVision:
             "review_video_v1": True,
             "direct_trial_output": True,
             "qualified_presence_start": True,
+            "belt_lift_measurement_v1": True,
         }
 
     def start(
@@ -109,6 +110,7 @@ class DemoVision:
         storage_profile=None,
         output_directory=None,
         presence_confirm_seconds=None,
+        measure_belt_lift=False,
     ):
         self.trials[trial_id] = {
             "status": "armed",
@@ -119,6 +121,7 @@ class DemoVision:
             "storage_profile": storage_profile,
             "output_directory": output_directory,
             "presence_confirm_seconds": presence_confirm_seconds,
+            "measure_belt_lift": measure_belt_lift,
         }
         return self.trials[trial_id]
 
@@ -154,10 +157,21 @@ class DemoVision:
             for index, angle in enumerate(angles):
                 yy, xx = np.mgrid[:192, :256]
                 radians = np.deg2rad(angle)
-                along = (xx - 128) * np.cos(radians) + (yy - 96) * np.sin(radians)
-                across = -(xx - 128) * np.sin(radians) + (yy - 96) * np.cos(radians)
+                sine, cosine = np.sin(radians), np.cos(radians)
+                center_y = 96
+                belt_measurement = {}
+                if record["measure_belt_lift"]:
+                    travel = min(1, max(0, (index - 6) / 16))
+                    lift = max(0, (selected["pressure_mbar"] - 2000) / 100) * np.sin(np.pi * travel)
+                    center_y = 169 - 55 * abs(sine) - 17 * abs(cosine) - lift
+                along = (xx - 128) * cosine + (yy - center_y) * sine
+                across = -(xx - 128) * sine + (yy - center_y) * cosine
+                mask = (abs(along) < 55) & (abs(across) < 17)
                 image = np.full((192, 256), 225, dtype=np.uint8)
-                image[(abs(along) < 55) & (abs(across) < 17)] = 40
+                image[mask] = 40
+                if record["measure_belt_lift"]:
+                    image[170:] = 130
+                    belt_measurement["belt_support_px"] = -int(yy[mask].max())
                 filename = f"frame_{index:06d}.npy"
                 if video_mode:
                     writer.write(cv2.cvtColor(image, cv2.COLOR_GRAY2BGR))
@@ -173,6 +187,7 @@ class DemoVision:
                             "present": True,
                             "touching_border": False,
                             "confidence": 1.0,
+                            **belt_measurement,
                         },
                     }
                 )

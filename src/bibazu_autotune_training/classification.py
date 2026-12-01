@@ -8,11 +8,23 @@ from statistics import median
 from .models import ClassificationConfig
 
 
+def rotation_metrics(angles, initial, final, config):
+    """Measure the largest excursion and the peak in the goal direction separately."""
+    displacements = [config.camera_direction * (angle - initial) for angle in angles]
+    target_peak = max(0.0, max(displacements))
+    return {
+        "rotation_deg": config.camera_direction * (final - initial),
+        "max_rotation_deg": max(map(abs, displacements)),
+        "max_target_rotation_deg": target_peak,
+        "overshoot_deg": max(0.0, target_peak - config.target_angle_deg),
+    }
+
+
 def evaluate(
     rows, config: ClassificationConfig, *, completed=True, dropped_frames=0, stop_reason=None
 ):
     config.validate()
-    if config.algorithm_version == 2:
+    if config.algorithm_version in (2, 3):
         from .classification_v2 import evaluate_targeted
 
         return evaluate_targeted(
@@ -74,6 +86,7 @@ def evaluate(
         "final_angle_deg": None,
         "rotation_deg": None,
         "max_rotation_deg": None,
+        "max_target_rotation_deg": None,
         "overshoot_deg": None,
     }
     if not completed:
@@ -117,16 +130,15 @@ def evaluate(
             result["reasons"].append("insufficient_observation")
         result["initial_angle_deg"], result["final_angle_deg"] = initial[0], final[0]
         if samples[first]["segment"] == samples[last]["segment"]:
-            rotation = config.camera_direction * (final[0] - initial[0])
-            peak = max(
-                config.camera_direction * (row["continuous_angle_deg"] - initial[0])
-                for row in samples[first : last + 1]
-            )
             result.update(
-                rotation_deg=rotation,
-                max_rotation_deg=peak,
-                overshoot_deg=max(0.0, peak - config.target_angle_deg),
+                rotation_metrics(
+                    (row["continuous_angle_deg"] for row in samples[first : last + 1]),
+                    initial[0],
+                    final[0],
+                    config,
+                )
             )
+            rotation = result["rotation_deg"]
             if not result["reasons"]:
                 low = config.target_angle_deg - config.tolerance_deg
                 high = config.target_angle_deg + config.tolerance_deg

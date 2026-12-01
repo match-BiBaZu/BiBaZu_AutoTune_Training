@@ -164,6 +164,11 @@ größten Zwischenwinkel. Bei zunächst ±10° Toleranz gilt:
 | `overflipped` | Enddrehung oberhalb des Zielbands |
 | Zu prüfen | Keine ausreichend sichere automatische Entscheidung |
 
+Die **Maximaldrehung** ist der Betrag der größten gemessenen Auslenkung von der
+Ausgangslage in beiden Richtungen. Enddrehung und Überschwingen beziehen sich auf
+den eingestellten Kameradrehsinn. Bei gespeicherten automatischen Auswertungen
+lässt sich die Maximaldrehung über **Automatik neu auswerten …** neu berechnen.
+
 Ausgangs- und Endwinkel stammen aus stabilen Abschnitten mit mindestens drei
 Messpunkten über mindestens 50 ms und höchstens 5° Winkelspanne. Diese Werte und
 die maximal zulässige Zeitlücke (anfangs 100 ms) sind einstellbar.
@@ -173,7 +178,7 @@ Die Bewegung muss vollständig und mit ausreichender Bildrate beobachtet werden;
 eine zwischen Bildern versteckte große Drehung kann aus der Achsmessung allein
 nicht ausgeschlossen werden. Das Verfahren bestätigt keine beliebige 3D-Pose.
 
-Neue Kampagnen verwenden Auswertungsversion 2. Kurze innere Lücken werden nur in
+Neue Kampagnen verwenden Auswertungsversion 3. Kurze innere Lücken werden nur in
 bestätigten Ruhephasen toleriert: höchstens 20 ms (und nicht über der eingestellten
 Zeitlückengrenze), höchstens zwei fehlende Bilder, davor und danach jeweils
 mindestens 50 ms lückenlose stabile Winkel und zusammen höchstens 5° Winkelspanne.
@@ -181,6 +186,18 @@ Fehlende Winkel werden nicht interpoliert. Lücken während einer Drehung, grö�
 Lücken und Zeitstempelrücksprünge bleiben prüfpflichtig. Ungültiger Vor-/Nachlauf
 außerhalb stabiler Messabschnitte wird nicht als unterbrochene Drehung gewertet;
 gültige, noch bewegte Randabschnitte werden nicht weggeschnitten.
+
+Bei regulär beendeten Aufnahmen kann Version 3 die Endlage schon vor dem
+Nachlauf verwenden. Dafür müssen Ausgangslage, Drehung und mindestens 200 ms
+stabile Endlage durchgehend beobachtet worden sein. Spätere Winkel müssen mit
+der Endlage übereinstimmen, und kurze Lücken danach sind auf 40 ms und bis zu
+zwei fehlende Bilder begrenzt. Bei erneuter Bewegung oder einer neuen Erkennung
+nach dem Verlassen des Bildes bleibt der Versuch prüfpflichtig.
+
+Mit **Automatik neu auswerten …** unter **Daten prüfen** lassen sich gespeicherte
+Versuche mit der neuen Regel und einem gewählten Kameradrehsinn auswerten.
+Die automatische Neuauswertung wird in einer separaten Datei gespeichert.
+Der Filter **Abweichung zur Automatik** zeigt abweichende manuelle Entscheidungen.
 
 Ein Abbruch mit `memory_limit` kann trotz unverändertem Kamera-Fehlerstatus
 automatisch verwendbar sein: stabile Ausgangspose, durchgehend beobachtete
@@ -337,9 +354,19 @@ ungeeigneter Bereich lässt sich nicht übernehmen. Die Flipklasse wird separat
 bestätigt. Ein späterer fehlerhafter Nachlauf kann so außerhalb der bestätigten
 Auswertung bleiben, ohne die Rohmessreihe zu verändern.
 
+Bei Lücken während des Flips gibt es **Winkel manuell festlegen …**. Mit dem
+Bildschieber das Maximum und die Endlage jeweils separat wählen und in der
+passenden Zeile **Reglerbild übernehmen** klicken. Als Ausgangslage wird das
+erste stabile Bild vorgeschlagen. Sie kann am Schieber neu gewählt werden.
+Alternativ lassen sich die beiden Winkel direkt eingeben oder korrigieren.
+Bei einer Lücke bestimmt der Kamerawinkel nur die kürzeste Winkeldifferenz.
+Bei zusätzlichen 180° muss der Vorschlag anhand der Aufnahme korrigiert werden.
+**Winkel speichern** übernimmt die beiden geprüften Werte unabhängig von der
+Flipklasse. Die Maximaldrehung ist ein Betrag, die Enddrehung hat ein Vorzeichen.
+
 Die bestätigten Werte und Grenzen werden mit Begründung, Konfiguration und
 Prüfsumme der Messreihe in `angle_reviews.json` historisiert. Originalbewertung,
-Klassifizierung und `measurements.csv` bleiben erhalten. **Winkelbereich
+Klassifizierung und `measurements.csv` bleiben erhalten. **Winkelkorrektur
 zurücksetzen** schaltet wieder auf die ursprünglichen Werte zurück und erhält
 die Historie. Fehlende oder gelöschte Videos verhindern die Bereichsauswertung
 nicht, solange das Messmanifest vorhanden ist. Geänderte Messwerte oder eine
@@ -348,6 +375,9 @@ geänderte Auswertekonfiguration machen eine alte Bereichsprüfung ungültig.
 Der Export verwendet bestätigte Werte in `outcome_rotation_deg` und
 `outcome_max_rotation_deg`; `outcome_source=reviewed_interval` sowie
 `outcome_first_frame`/`outcome_last_frame` dokumentieren die Auswahl.
+Bei manuell festgelegten Einzelwerten steht `outcome_source=reviewed_points`.
+`outcome_initial_frame`, `outcome_peak_frame` und `outcome_final_frame`
+enthalten die gewählten Bildnummern, soweit vorhanden.
 `automatic_outcome_*` enthält unverändert die ursprünglichen Winkelwerte.
 `outcome_selection_method` unterscheidet einen manuell gewählten Bereich
 (`manual_interval`) von der Suche nach einer bestätigten Klasse
@@ -389,6 +419,49 @@ starten. Bei einem unterbrochenen Schreibvorgang wird beim Wiederaufnehmen der
 Kampagne das Messjournal wiederhergestellt und der Versuch als abgebrochen
 markiert. Kurzzeitige Windows-Dateisperren beim Abschluss werden erneut versucht;
 bei anhaltender Sperre bleibt die Aufnahme im lesbaren Ordner `clip.tmp` erhalten.
+
+### Abheben vom Förderband
+
+Unter **Versuche aufnehmen → Zusatzfunktionen → Abheben** kann die
+Abhebeerkennung beim Anlegen einer Kampagne aktiviert werden. Sie ist
+standardmäßig ausgeschaltet. Die Abhebeschwelle ist auf 3 px voreingestellt.
+Schalter und Schwelle werden in der Kampagne gespeichert und beim Wiederaufnehmen
+übernommen. Für die Messung die aktualisierte Kamera-GUI starten.
+
+Die Kamera ermittelt den bandnächsten Punkt der vollständigen Bauteilkontur,
+senkrecht zur eingestellten Bandneigung. Die Bandreferenz entsteht beim
+Einfahren aus mindestens fünf vollständig sichtbaren Bildern in stabiler
+Ausgangslage über mindestens 50 ms. Drei aufeinanderfolgende Messbilder über der
+Schwelle bestätigen **Abgehoben**. Gemessen wird der größte beobachtete Abstand
+in Pixeln des Kamerabilds. **Bandkontakt** setzt eine durchgehend auswertbare
+Passage bis zur stabilen Endlage voraus. Bei fehlender Referenz oder
+unvollständiger Beobachtung ohne bestätigtes Abheben steht **Unklar**.
+
+In **Daten prüfen** springt **Zum Abhebemaximum** zum zugehörigen Bild.
+**Abheben prüfen …** erlaubt eine eigene Sichtbewertung mit optionaler Höhe und
+Bildnummer. Automatische und geprüfte Ergebnisse werden getrennt exportiert
+(`automatic_lift_*` und `lift_*`). Eine fehlende Höhe bleibt im Export leer.
+Die Angaben sind optionale Zielwerte für spätere Modelle. Die Flipklasse wird
+separat bewertet und der bestehende GP benötigt keine Abhebehöhe.
+
+### Winkelgeschwindigkeit
+
+Unter **Versuche aufnehmen → Zusatzfunktionen → Winkelgeschwindigkeit** lässt
+sich die Messung für neue Kampagnen einschalten. Sie ist standardmäßig aus.
+Die Auswertung schätzt aus fortlaufenden Kamerawinkeln und den Zeitstempeln die
+Geschwindigkeit während der Drehbewegung. Sie verwendet mindestens fünf Bilder
+über mindestens 50 ms pro Schätzung und zeigt in **Daten prüfen** das Maximum und den
+zeitgewichteten Mittelwert der Beträge in °/s an. Vor- und Nachlauf bleiben
+außerhalb der Bewegungsphase.
+
+Bei einer unterbrochenen Winkelverfolgung, zu kurzen Bewegung, Bildabständen
+über 25 ms während der Bewegung oder reiner Einzelwinkelkorrektur bleiben die
+Werte leer. Ein gültiger geprüfter Messbereich wird automatisch berücksichtigt.
+Die Geschwindigkeitswerte führen zu keiner zusätzlichen Datenprüfung oder
+Wiederholung. Im CSV stehen sie als optionale Zielwerte in
+`outcome_max_angular_velocity_deg_s` und `outcome_mean_angular_velocity_deg_s`.
+Kampagnen mit und ohne diese Werte können gemeinsam für den Flip-Klassifikator
+verwendet werden.
 
 **CSV exportieren** erzeugt eine Zeile pro Versuch, einschließlich
 Ausschluss-/Prüfstatus. `input_*` bezeichnet Versuchsparameter, `feature_*`

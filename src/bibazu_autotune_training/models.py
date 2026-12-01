@@ -63,10 +63,10 @@ class ClassificationConfig:
     stable_span_deg: float = 5.0
     max_gap_seconds: float = 0.1
     observable_confirmed: bool = False
-    algorithm_version: int = 2
+    algorithm_version: int = 3
 
     def validate(self):
-        if type(self.algorithm_version) is not int or self.algorithm_version not in (1, 2):
+        if type(self.algorithm_version) is not int or self.algorithm_version not in (1, 2, 3):
             raise ValueError("Unbekannte Auswertungsversion.")
         finite(self.target_angle_deg, "Zieldrehung", 0.001, 360)
         finite(self.tolerance_deg, "Zieltoleranz", 0.001, 90)
@@ -102,8 +102,16 @@ class ExperimentPlan:
     uncertain_repeat_timing: str = DEFAULT_REPEAT_TIMING
     storage_profile: str = "review_video_v1"
     presence_confirm_seconds: float | None = 0.1
+    measure_belt_lift: bool = False
+    belt_lift_threshold_px: float = 3.0
+    measure_angular_velocity: bool = False
 
     def validate(self):
+        if type(self.measure_angular_velocity) is not bool:
+            raise ValueError("Winkelgeschwindigkeit muss ein- oder ausgeschaltet sein.")
+        if type(self.measure_belt_lift) is not bool:
+            raise ValueError("Abhebeerkennung muss ein- oder ausgeschaltet sein.")
+        finite(self.belt_lift_threshold_px, "Abhebeschwelle [px]", 0.1, 1000)
         if self.presence_confirm_seconds is not None:
             finite(self.presence_confirm_seconds, "Bauteilbestätigung", 0.05, 0.5)
         if self.storage_profile not in {"review_video_v1", "legacy_npy"}:
