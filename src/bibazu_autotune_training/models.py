@@ -116,8 +116,6 @@ class ExperimentPlan:
     uncertain_repeat_timing: str = DEFAULT_REPEAT_TIMING
     storage_profile: str = "review_video_v1"
     presence_confirm_seconds: float | None = 0.1
-    measure_belt_lift: bool = False
-    belt_lift_threshold_px: float = 3.0
     measure_angular_velocity: bool = False
     measure_shape_features: bool = False
     sweep_order: str = PRESSURE_FIRST
@@ -127,9 +125,6 @@ class ExperimentPlan:
             raise ValueError("Winkelgeschwindigkeit muss ein- oder ausgeschaltet sein.")
         if type(self.measure_shape_features) is not bool:
             raise ValueError("STL-Formauswertung muss ein- oder ausgeschaltet sein.")
-        if type(self.measure_belt_lift) is not bool:
-            raise ValueError("Abhebeerkennung muss ein- oder ausgeschaltet sein.")
-        finite(self.belt_lift_threshold_px, "Abhebeschwelle [px]", 0.1, 1000)
         if self.presence_confirm_seconds is not None:
             finite(self.presence_confirm_seconds, "Bauteilbestätigung", 0.05, 0.5)
         if self.storage_profile not in {"review_video_v1", "legacy_npy"}:
@@ -191,6 +186,9 @@ class ExperimentPlan:
     @classmethod
     def from_dict(cls, value):
         value = copy.deepcopy(value)
+        # Older campaign manifests still contain the retired measurement settings.
+        value.pop("measure_belt_lift", None)
+        value.pop("belt_lift_threshold_px", None)
         value.setdefault("settling_seconds", 5.0)
         value.setdefault("capture_start_mode", None)  # Preserve legacy campaign trigger semantics.
         value.setdefault("presence_confirm_seconds", None)

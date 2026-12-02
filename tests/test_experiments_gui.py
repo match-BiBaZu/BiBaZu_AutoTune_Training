@@ -136,30 +136,19 @@ def test_extra_settings_are_saved_and_restored(training_window, tmp_path):
     names = [window.setup.tabText(index) for index in range(window.setup.count())]
     camera = names.index("2 · Kamera und Kampagne")
     assert names[camera + 1 : camera + 3] == ["Zusatzfunktionen", "3 · Durchführung"]
-    assert not window.measure_belt_lift.isChecked()
     assert not window.measure_angular_velocity.isChecked()
     assert not window.measure_shape_features.isChecked()
-    assert window.belt_lift_threshold.value() == 3
-    assert not window.belt_lift_threshold.isEnabled()
-    window.measure_belt_lift.setChecked(True)
     window.measure_angular_velocity.setChecked(True)
     window.measure_shape_features.setChecked(True)
-    window.belt_lift_threshold.setValue(4.5)
     prepare_campaign(window, wait, tmp_path)
     store = CampaignStore(window.campaign_path)
-    assert store.plan.measure_belt_lift
     assert store.plan.measure_angular_velocity
     assert store.plan.measure_shape_features
-    assert store.plan.belt_lift_threshold_px == 4.5
-    window.measure_belt_lift.setChecked(False)
     window.measure_angular_velocity.setChecked(False)
     window.measure_shape_features.setChecked(False)
-    window.belt_lift_threshold.setValue(20)
     window.handle_event("campaign", str(store.directory))
-    assert window.measure_belt_lift.isChecked()
     assert window.measure_angular_velocity.isChecked()
     assert window.measure_shape_features.isChecked()
-    assert window.belt_lift_threshold.value() == 4.5
     window.review.load(store.directory)
     assert window.review.export_shape_features.isChecked()
     window.review.export_shape_features.setChecked(False)

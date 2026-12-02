@@ -192,15 +192,9 @@ class ExperimentRunner:
         return state
 
     def check_capture_support(self, plan):
-        if (
-            plan.capture_start_mode is None
-            and plan.storage_profile != "review_video_v1"
-            and not plan.measure_belt_lift
-        ):
+        if plan.capture_start_mode is None and plan.storage_profile != "review_video_v1":
             return
         capabilities = self.vision.capabilities()
-        if plan.measure_belt_lift and not capabilities.get("belt_lift_measurement_v1"):
-            raise ApiFailure("Kamera-GUI für die Abhebeerkennung aktualisieren und neu starten.")
         if plan.capture_start_mode is not None and not capabilities.get(
             "trial_start_mode_override"
         ):
@@ -606,7 +600,6 @@ class ExperimentRunner:
             },
             self.store.plan.trial_timeout_seconds,
             **({"start_mode": mode} if mode is not None else {}),
-            **({"measure_belt_lift": True} if self.store.plan.measure_belt_lift else {}),
             **(
                 {"presence_confirm_seconds": self.store.plan.presence_confirm_seconds}
                 if mode == "presence" and self.store.plan.presence_confirm_seconds is not None

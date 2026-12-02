@@ -35,13 +35,6 @@ class DatasetReader:
     def rows(self, *, include_excluded=False, include_shape_features=False):
         for store in self.stores:
             plan = store.plan
-            if plan.measure_belt_lift:
-                missing_lift = {"status": "unknown", "reason": "no_reference"}
-            else:
-                status = (
-                    "disabled" if "measure_belt_lift" in store.manifest["plan"] else "not_recorded"
-                )
-                missing_lift = {"status": status}
             snapshot = plan.snapshot
             features = flatten_scalars(
                 {
@@ -93,11 +86,6 @@ class DatasetReader:
                 angle_error = angle_review.get("error", "") if angle_review else ""
                 if excluded and not include_excluded:
                     continue
-                automatic_lift = record.get("belt_lift", missing_lift)
-                lift_review = store.lift_review(record["trial_id"])
-                lift = lift_review or automatic_lift
-                peak = lift.get("peak_frame")
-                automatic_peak = automatic_lift.get("peak_frame")
                 array = record["requested_parameters"]["arrays"][plan.array_index - 1]
                 readback = record.get("readback_parameters", {}).get("arrays", [])
                 actual = next((a for a in readback if a["index"] == plan.array_index), {})
@@ -149,21 +137,6 @@ class DatasetReader:
                     "reviewed": annotation is not None,
                     "excluded": excluded,
                     "review_reason": annotation["reason"] if annotation else "",
-                    "lift_status": lift["status"],
-                    "lift_height_px": lift.get("height_px"),
-                    "lift_peak_frame": peak + 1 if peak is not None else None,
-                    "lift_source": "reviewed"
-                    if lift_review
-                    else "automatic"
-                    if automatic_lift["status"] not in {"disabled", "not_recorded"}
-                    else None,
-                    "automatic_lift_status": automatic_lift["status"],
-                    "automatic_lift_height_px": automatic_lift.get("height_px"),
-                    "automatic_lift_peak_frame": automatic_peak + 1
-                    if automatic_peak is not None
-                    else None,
-                    "automatic_lift_reason": automatic_lift.get("reason"),
-                    "lift_threshold_px": automatic_lift.get("threshold_px"),
                     "outcome_rotation_deg": angles.get("rotation_deg"),
                     "outcome_max_rotation_deg": angles.get("max_rotation_deg"),
                     f"outcome_{MAX_FIELD}": angles.get(MAX_FIELD)

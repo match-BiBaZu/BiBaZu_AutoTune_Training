@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from bibazu_autotune.clients import ApiFailure
+from bibazu_autotune.engine import atomic_json
 from test_experiments import experiment as experiment
 from test_experiments import plan_assets as plan_assets
 
@@ -32,52 +32,56 @@ def compact(experiment, plan_assets, tmp_path, **settings):
     return runner.store
 
 
-def test_record_and_review_optional_lift(experiment, plan_assets, tmp_path):
-    store = compact(
-        experiment, plan_assets, tmp_path, measure_belt_lift=True, belt_lift_threshold_px=2.0
-    )
+def test_campaign_with_retired_lift_settings_can_resume_and_export(
+    experiment, plan_assets, tmp_path
+):
+    runner, _, _, _, until, _ = experiment
+    store = compact(experiment, plan_assets, tmp_path)
+    runner.release()
+
+    manifest_path = store.directory / "campaign.json"
+    manifest = read_json(manifest_path)
+    manifest["plan"].update(measure_belt_lift=True, belt_lift_threshold_px=2.0)
+    atomic_json(manifest_path, manifest)
     record = store.trials()[0]
     trial_id = record["trial_id"]
     directory = store.trial_directory(trial_id)
-    assert store.plan.belt_lift_threshold_px == 2
-    assert record["belt_lift"]["status"] == "contact"
-    assert "belt_support_px,belt_gap_px" in (directory / "measurements.csv").read_text()
-    store.save_lift_review(trial_id, "lifted", peak_frame=10)
-    store.save_lift_review(trial_id, "lifted", peak_frame=10)
-    assert len(read_json(directory / "lift_reviews.json")["history"]) == 1
-    row = next(DatasetReader([store]).rows())
-    assert row["lift_source"] == "reviewed"
-    assert row["lift_status"] == "lifted"
-    assert row["lift_height_px"] is None
-    assert row["lift_peak_frame"] == 11
-    assert row["automatic_lift_status"] == "contact"
+    record["belt_lift"] = {"status": "contact", "height_px": 0.0}
+    store.save_trial(record)
+    review_path = directory / "lift_reviews.json"
+    atomic_json(review_path, {"schema_version": 1, "history": [{"status": "lifted"}]})
+    originals = {
+        path: path.read_bytes() for path in (manifest_path, directory / "trial.json", review_path)
+    }
+
+    runner.connect()
+    until("ready")
+    runner.resume(store.directory)
+    until("gate")
+    plan = runner.store.plan.to_dict()
+    assert "measure_belt_lift" not in plan
+    assert "belt_lift_threshold_px" not in plan
+    dataset = DatasetReader([runner.store])
+    row = next(dataset.rows())
     assert row["label"] == record["evaluation"]["label"]
-    assert store.annotation(trial_id) is None
     csv_path = tmp_path / "results.csv"
-    assert DatasetReader([store]).export_csv(csv_path) == 2
-    assert "automatic_lift_height_px" in csv_path.read_text(encoding="utf-8-sig").splitlines()[0]
-    store.save_lift_review(trial_id, None)
-    assert next(DatasetReader([store]).rows())["lift_source"] == "automatic"
+    assert dataset.export_csv(csv_path) == 2
+    with csv_path.open(encoding="utf-8-sig", newline="") as stream:
+        fields = csv.DictReader(stream).fieldnames
+    assert not any(field.startswith(("lift_", "automatic_lift_")) for field in fields)
+    for path, contents in originals.items():
+        assert path.read_bytes() == contents
 
 
-def test_older_cameras_and_plans_still_work_with_lift_off(experiment, monkeypatch):
-    runner, _, vision, _, _, _ = experiment
-    capabilities = vision.capabilities()
-    capabilities.pop("belt_lift_measurement_v1")
-    monkeypatch.setattr(vision, "capabilities", lambda: capabilities)
+def test_older_plans_default_to_no_optional_measurements(experiment):
+    runner, _, _, _, _, _ = experiment
     saved = runner.store.plan.to_dict()
-    saved.pop("measure_belt_lift")
-    saved.pop("belt_lift_threshold_px")
     saved.pop("measure_angular_velocity")
     saved.pop("measure_shape_features")
     plan = ExperimentPlan.from_dict(saved)
-    assert not plan.measure_belt_lift
     assert not plan.measure_angular_velocity
     assert not plan.measure_shape_features
-    assert plan.belt_lift_threshold_px == 3
     runner.check_capture_support(plan)
-    with pytest.raises(ApiFailure, match="Abhebeerkennung"):
-        runner.check_capture_support(replace(plan, measure_belt_lift=True))
 
 
 @pytest.mark.parametrize("enabled", [False, True])

@@ -20,9 +20,8 @@ from bibazu_autotune.engine import atomic_json
 
 from . import SCHEMA_VERSION
 from .angular_velocity import angular_velocity
-from .belt_lift import evaluate_lift
 from .classification import evaluate
-from .models import ExperimentPlan, ReviewAnnotation, current_review_reason, finite
+from .models import ExperimentPlan, ReviewAnnotation, current_review_reason
 
 
 class InsufficientSpaceError(OSError):
@@ -69,7 +68,7 @@ def inside(root, relative):
     return path
 
 
-def write_samples(path, samples, *, include_lift=False):
+def write_samples(path, samples):
     fields = [
         "timestamp",
         "frame_id",
@@ -85,8 +84,6 @@ def write_samples(path, samples, *, include_lift=False):
         "area",
         "processing_ms",
     ]
-    if include_lift:
-        fields.extend(("belt_support_px", "belt_gap_px"))
     temporary = path.with_suffix(".csv.tmp")
     with temporary.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
@@ -539,27 +536,8 @@ class CampaignStore:
             measure_angular_velocity=plan.measure_angular_velocity,
         )
         record["evaluation"] = evaluation
-        record["belt_lift"], gaps = evaluate_lift(
-            rows,
-            plan,
-            completed=(
-                record["status"] == "completed"
-                and not record.get("error")
-                and manifest is not None
-                and manifest.get("stop_reason") == "part_left"
-                and not manifest.get("aborted")
-                and not manifest.get("dropped_frames")
-            ),
-        )
-        if plan.measure_belt_lift:
-            for row, sample, gap in zip(rows, samples, gaps, strict=True):
-                sample.update(belt_support_px=row.get("belt_support_px"), belt_gap_px=gap)
         record["resolution"] = None
-        write_samples(
-            self.trial_directory(record["trial_id"]) / "measurements.csv",
-            samples,
-            include_lift=plan.measure_belt_lift,
-        )
+        write_samples(self.trial_directory(record["trial_id"]) / "measurements.csv", samples)
         self.save_trial(record)
         return record
 
@@ -811,38 +789,3 @@ class CampaignStore:
         annotation = read_json(path)["history"][-1]
         annotation["reason"] = current_review_reason(annotation["reason"], annotation["excluded"])
         return annotation
-
-    def save_lift_review(self, trial_id, status, *, height_px=None, peak_frame=None):
-        self.trial(trial_id)
-        if status not in (None, "unknown", "contact", "lifted"):
-            raise ValueError("Ungültige Bewertung für Abheben.")
-        if height_px is not None:
-            if status != "lifted":
-                raise ValueError("Eine Abhebehöhe ist nur bei Abheben zulässig.")
-            finite(height_px, "Abhebehöhe [px]", 0.1, 100000)
-        if peak_frame is not None:
-            if status != "lifted" or type(peak_frame) is not int:
-                raise ValueError("Ungültiges Bild für die maximale Abhebehöhe.")
-            _, rows = self.recorded_angles(trial_id)
-            if not 0 <= peak_frame < len(rows):
-                raise ValueError("Bild liegt außerhalb des Versuchs.")
-        path = self.trial_directory(trial_id) / "lift_reviews.json"
-        document = read_json(path) if path.exists() else {"schema_version": 1, "history": []}
-        entry = {
-            "status": status,
-            "height_px": 0.0 if status == "contact" else height_px,
-            "peak_frame": peak_frame,
-        }
-        history = document["history"]
-        if history and all(history[-1][key] == value for key, value in entry.items()):
-            return
-        history.append({**entry, "created_utc": utc_now()})
-        atomic_json(path, document)
-
-    def lift_review(self, trial_id):
-        path = self.trial_directory(trial_id) / "lift_reviews.json"
-        if path.exists():
-            entry = read_json(path)["history"][-1]
-            if entry["status"] is not None:
-                return entry
-        return None

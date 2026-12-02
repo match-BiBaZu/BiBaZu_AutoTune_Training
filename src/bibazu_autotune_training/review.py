@@ -14,7 +14,6 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -35,7 +34,6 @@ from PyQt6.QtWidgets import (
 )
 
 from .angular_velocity import MAX_FIELD, MEAN_FIELD
-from .belt_lift import REASON_LABELS, STATUS_LABELS
 from .classification import evaluate
 from .dataset import DatasetReader
 from .manual_angle_editor import ManualAngleEditor
@@ -382,22 +380,6 @@ class ReviewPage(QWidget):
         self.manual_angle_editor = ManualAngleEditor(self.slider.value)
         self.manual_angle_editor.submitted.connect(self.save_manual_angles)
         root.addWidget(self.manual_angle_editor)
-        lift_actions = QHBoxLayout()
-        self.lift_details = QLabel()
-        self.lift_details.setWordWrap(True)
-        lift_actions.addWidget(self.lift_details, 1)
-        self.lift_peak_button = QPushButton("Zum Abhebemaximum")
-        self.lift_peak_button.clicked.connect(self.show_lift_peak)
-        lift_actions.addWidget(self.lift_peak_button)
-        self.lift_review_button = QPushButton("Abheben prüfen …")
-        self.lift_review_button.clicked.connect(self.review_lift)
-        lift_actions.addWidget(self.lift_review_button)
-        self.clear_lift_button = QPushButton("Abhebekorrektur zurücksetzen")
-        self.clear_lift_button.clicked.connect(self.clear_lift_review)
-        lift_actions.addWidget(self.clear_lift_button)
-        root.addLayout(lift_actions)
-        for action in (self.lift_peak_button, self.lift_review_button, self.clear_lift_button):
-            action.setEnabled(False)
 
     def open_campaign(self):
         path = QFileDialog.getExistingDirectory(self, "Kampagnenordner auswählen")
@@ -541,12 +523,6 @@ class ReviewPage(QWidget):
         self.manual_angles_button.setEnabled(False)
         self.manual_angle_editor.hide()
         self.clear_angles_button.setEnabled(False)
-        self.lift_details.clear()
-        self.lift_details.setStyleSheet("")
-        self.lift_peak_button.setEnabled(False)
-        self.lift_review_button.setEnabled(False)
-        self.clear_lift_button.setEnabled(False)
-        self.belt_reference_px = None
         if self.store is None:
             self.pending_summary.clear()
             self.confirm_automatic_button.setEnabled(False)
@@ -591,8 +567,6 @@ class ReviewPage(QWidget):
                     )
                 self.curve.set_rows(samples)
             record = self.store.trial(row["trial_id"])
-            self.belt_reference_px = record.get("belt_lift", {}).get("reference_px")
-            self.show_lift_details(row, record)
             point_info = ""
             if row["outcome_source"] == "reviewed_points":
                 point_info = " · Winkel manuell festgelegt"
@@ -659,8 +633,6 @@ class ReviewPage(QWidget):
                         )
                 self.slider.setRange(0, max(0, len(self.frames) - 1))
                 self.slider.setEnabled(bool(self.frames))
-                peak = row["lift_peak_frame"]
-                self.lift_peak_button.setEnabled(peak is not None and 1 <= peak <= len(self.frames))
                 self.slider.setValue(0)
                 self.show_frame(0)
         except (OSError, ValueError, KeyError) as exc:
@@ -670,107 +642,14 @@ class ReviewPage(QWidget):
     def format_angle(value):
         return f"{value:.3f}°" if value is not None else "—"
 
-    def show_lift_details(self, row, record):
-        status = row["lift_status"]
-        details = "Abheben · " + STATUS_LABELS[status]
-        height = row["lift_height_px"]
-        if status == "lifted" and height is not None:
-            details += f" · Max. beobachteter Abstand {height:.1f} px"
-        if row["lift_source"] == "reviewed":
-            details += " · Manuell geprüft"
-        elif status == "unknown":
-            details += " · " + REASON_LABELS.get(row["automatic_lift_reason"], "")
-            self.lift_details.setStyleSheet("color:#b91b1b")
-        self.lift_details.setText(details)
-        self.lift_review_button.setEnabled(bool(record.get("clip") or record.get("finished_utc")))
-        self.clear_lift_button.setEnabled(row["lift_source"] == "reviewed")
-
-    def show_lift_peak(self):
-        row = self.selected()
-        if row and row["lift_peak_frame"] is not None:
-            self.slider.setValue(row["lift_peak_frame"] - 1)
-
-    def review_lift(self):
-        row = self.selected()
-        if row is None:
-            return
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Abheben prüfen")
-        form = QFormLayout(dialog)
-        status = QComboBox()
-        for key in ("unknown", "contact", "lifted"):
-            status.addItem(STATUS_LABELS[key], key)
-        status.setCurrentIndex(max(0, status.findData(row["lift_status"])))
-        form.addRow("Beobachtung", status)
-        height = QDoubleSpinBox()
-        height.setDecimals(1)
-        height.setRange(0, 100000)
-        height.setSpecialValueText("Unbekannt")
-        height.setSuffix(" px")
-        height.setValue(row["lift_height_px"] or 0)
-        form.addRow("Maximaler Abstand", height)
-        peak = QSpinBox()
-        peak.setRange(0, len(self.frames))
-        peak.setSpecialValueText("Kein Bild")
-        peak.setValue(row["lift_peak_frame"] or 0)
-        peak_selection = QHBoxLayout()
-        peak_selection.addWidget(peak)
-        current = QPushButton("Aktuelles Bild übernehmen")
-        current.clicked.connect(lambda: peak.setValue(self.slider.value() + 1))
-        peak_selection.addWidget(current)
-        form.addRow("Bild des Maximums", peak_selection)
-
-        def update_fields():
-            lifted = status.currentData() == "lifted"
-            height.setEnabled(lifted)
-            peak.setEnabled(lifted and bool(self.frames))
-            current.setEnabled(lifted and bool(self.frames))
-
-        status.currentIndexChanged.connect(update_fields)
-        update_fields()
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        form.addRow(buttons)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            value = status.currentData()
-            self.save_lift_review(
-                row,
-                value,
-                height_px=(height.value() or None) if value == "lifted" else None,
-                peak_frame=peak.value() - 1 if value == "lifted" and peak.value() else None,
-            )
-
-    def clear_lift_review(self):
-        if row := self.selected():
-            self.save_lift_review(row, None)
-
-    def save_lift_review(self, row, status, **values):
-        index = self.slider.value()
-        try:
-            self.store.save_lift_review(row["trial_id"], status, **values)
-            self.refresh()
-            if self.frames:
-                self.slider.setValue(index)
-        except (OSError, ValueError, KeyError) as exc:
-            QMessageBox.warning(self, "Abheben prüfen", str(exc))
-
     def show_frame(self, index):
         if not 0 <= index < len(self.frames):
             return
         frame = self.frames[index]
         measurement = frame["measurement"]
-        gap = measurement.get("belt_support_px")
-        clearance = (
-            f" · Bandabstand {gap - self.belt_reference_px:.1f} px"
-            if gap is not None and self.belt_reference_px is not None
-            else ""
-        )
         self.frame_label.setText(
             f"Bild {index + 1}/{len(self.frames)} · Frame-ID {frame.get('frame_id')} · "
-            f"Rohwinkel {measurement.get('angle_deg')}°{clearance}"
+            f"Rohwinkel {measurement.get('angle_deg')}°"
         )
         self.curve.marker = frame["timestamp"]
         self.curve.update()

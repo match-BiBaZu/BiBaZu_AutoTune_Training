@@ -449,30 +449,6 @@ Kampagne das Messjournal wiederhergestellt und der Versuch als abgebrochen
 markiert. Kurzzeitige Windows-Dateisperren beim Abschluss werden erneut versucht;
 bei anhaltender Sperre bleibt die Aufnahme im lesbaren Ordner `clip.tmp` erhalten.
 
-### Abheben vom Förderband
-
-Unter **Versuche aufnehmen → Zusatzfunktionen → Abheben** kann die
-Abhebeerkennung beim Anlegen einer Kampagne aktiviert werden. Sie ist
-standardmäßig ausgeschaltet. Die Abhebeschwelle ist auf 3 px voreingestellt.
-Schalter und Schwelle werden in der Kampagne gespeichert und beim Wiederaufnehmen
-übernommen. Für die Messung die aktualisierte Kamera-GUI starten.
-
-Die Kamera ermittelt den bandnächsten Punkt der vollständigen Bauteilkontur,
-senkrecht zur eingestellten Bandneigung. Die Bandreferenz entsteht beim
-Einfahren aus mindestens fünf vollständig sichtbaren Bildern in stabiler
-Ausgangslage über mindestens 50 ms. Drei aufeinanderfolgende Messbilder über der
-Schwelle bestätigen **Abgehoben**. Gemessen wird der größte beobachtete Abstand
-in Pixeln des Kamerabilds. **Bandkontakt** setzt eine durchgehend auswertbare
-Passage bis zur stabilen Endlage voraus. Bei fehlender Referenz oder
-unvollständiger Beobachtung ohne bestätigtes Abheben steht **Unklar**.
-
-In **Daten prüfen** springt **Zum Abhebemaximum** zum zugehörigen Bild.
-**Abheben prüfen …** erlaubt eine eigene Sichtbewertung mit optionaler Höhe und
-Bildnummer. Automatische und geprüfte Ergebnisse werden getrennt exportiert
-(`automatic_lift_*` und `lift_*`). Eine fehlende Höhe bleibt im Export leer.
-Die Angaben sind optionale Zielwerte für spätere Modelle. Die Flipklasse wird
-separat bewertet und der bestehende GP benötigt keine Abhebehöhe.
-
 ### Winkelgeschwindigkeit
 
 Unter **Versuche aufnehmen → Zusatzfunktionen → Winkelgeschwindigkeit** lässt
