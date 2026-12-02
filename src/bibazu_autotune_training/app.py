@@ -69,6 +69,7 @@ from .models import (
     ClassificationConfig,
     ExperimentPlan,
     SweepRange,
+    sweep_pairs,
 )
 from .paths import default_output_directory, repository_root
 from .review import AngleCurve, ReviewPage
@@ -464,7 +465,7 @@ class TrainingWindow(QMainWindow):
         self.reference_status.setWordWrap(True)
         raster_form.addRow(self.reference_status)
         self.settling = spin(0, 3600, DEFAULT_SETTLING_SECONDS, decimals=1)
-        form.addRow("Einschwingzeit nach Parameterwechsel [s]", self.settling)
+        form.addRow("Druck-Einschwingzeit [s]", self.settling)
         self.timeout = spin(1, 3600, 60)
         form.addRow("Zeitlimit je Aufnahme [s]", self.timeout)
         self.tolerance = spin(0.1, 90, 10, decimals=1)
@@ -1064,13 +1065,10 @@ class TrainingWindow(QMainWindow):
         try:
             pressure, pulse = self.ranges()
             p, t = pressure.values(0, 6000), pulse.values(1, 500)
-            order = (
-                (value, duration)
-                for i, duration in enumerate(t)
-                for value in (p if i % 2 == 0 else reversed(p))
-            )
             combinations = len(p) * len(t)
-            preview = " → ".join(f"{p} mbar / {t} ms" for p, t in itertools.islice(order, 30))
+            preview = " → ".join(
+                f"{p} mbar / {t} ms" for p, t in itertools.islice(sweep_pairs(p, t), 30)
+            )
             self.raster_summary.setPlainText(
                 f"{combinations} Kombinationen × {self.repetitions.value()} Wiederholungen = "
                 f"{combinations * self.repetitions.value()} Versuche\n"

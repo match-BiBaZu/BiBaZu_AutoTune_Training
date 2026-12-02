@@ -63,6 +63,7 @@ class ExperimentRunner:
         self.operation_started = self.motor_started = self.last_heartbeat = 0
         self.last_poll = -1
         self.deadline = 0
+        self.settled_pressure_mbar = None
         self.pause_requested = False
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="experiment-archive")
         self.archive = None
@@ -245,6 +246,7 @@ class ExperimentRunner:
         self.pending_repeat_slots = {}
         self.campaign_bytes = self.store.storage_bytes()
         self.pause_requested = False
+        self.settled_pressure_mbar = None
         self.emit("campaign", str(self.store.directory))
         self.disable("gate")
 
@@ -297,6 +299,7 @@ class ExperimentRunner:
             self.replaces = self.repeat_queue[0]["trial_id"]
         self.record = None
         self.pause_requested = False
+        self.settled_pressure_mbar = None
         self.emit("campaign", str(self.store.directory))
         self.disable(
             "review_pending"
@@ -458,9 +461,18 @@ class ExperimentRunner:
         points = plan.points()
         return points[min(self.slot // plan.repetitions, len(points) - 1)]
 
+    def invalidate_settled_pressure(self, parameters):
+        if self.settled_pressure_mbar is not None and (
+            parameters is None
+            or parameters["arrays"][self.store.plan.array_index - 1]["pressure_mbar"]
+            != self.settled_pressure_mbar
+        ):
+            self.settled_pressure_mbar = None
+
     def apply(self, parameters, next_state):
         if self.operation or self.motor_operation:
             raise ApiFailure("SPS-Operation läuft noch.")
+        self.invalidate_settled_pressure(parameters)
         self.operation = self.pressure.apply(parameters)["operation_id"]
         self.expected_parameters = parameters
         self.operation_started = self.clock()
@@ -502,13 +514,19 @@ class ExperimentRunner:
 
     def begin_attempt(self, *, new_combination):
         point = self.point()
-        parameters = self.store.plan.parameters_at(point)
+        plan = self.store.plan
+        parameters = plan.parameters_at(point)
+        if new_combination and self.settled_pressure_mbar == point.pressure_mbar:
+            self.invalidate_settled_pressure(self.pressure.state().get("parameters"))
+        settling_seconds = 0.0
+        if new_combination and self.settled_pressure_mbar != point.pressure_mbar:
+            settling_seconds = plan.settling_seconds
         self.record = asdict(
             TrialRecord(
                 self.store.campaign_id,
                 uuid.uuid4().hex,
                 point.index,
-                self.slot % self.store.plan.repetitions + 1,
+                self.slot % plan.repetitions + 1,
                 utc_now(),
                 parameters,
                 replaces_trial_id=self.replaces,
@@ -516,12 +534,12 @@ class ExperimentRunner:
         )
         self.record.update(
             schema_version=1,
-            storage_profile=self.store.plan.storage_profile,
+            storage_profile=plan.storage_profile,
             slot=self.slot,
-            analytical=self.store.plan.snapshot.get("analytical_by_duration", {}).get(
+            analytical=plan.snapshot.get("analytical_by_duration", {}).get(
                 str(point.pulse_duration_ms), {}
             ),
-            settling_seconds=self.store.plan.settling_seconds if new_combination else 0,
+            settling_seconds=settling_seconds,
         )
         self.store.save_trial(self.record)
         try:
@@ -614,6 +632,7 @@ class ExperimentRunner:
         self.vision.trigger(self.record["trial_id"])
 
     def pause(self, *, hold_review=False):
+        self.settled_pressure_mbar = None
         if hold_review and self.state == "review_pending":
             self.pause_requested = True
         if self.state in {
@@ -715,7 +734,9 @@ class ExperimentRunner:
                 self.vision.heartbeat()
             self.last_heartbeat = now
         if now - self.last_poll >= 0.5:
-            self.emit("pressure_state", self.pressure.state())
+            plc_state = self.pressure.state()
+            self.invalidate_settled_pressure(plc_state.get("parameters"))
+            self.emit("pressure_state", plc_state)
             if self.store:
                 self.emit(
                     "storage_info",
@@ -758,7 +779,7 @@ class ExperimentRunner:
                 self.record["readback_parameters"] = copy.deepcopy(actual)
                 self.record["parameters_confirmed_utc"] = utc_now()
                 self.store.save_trial(self.record)
-                self.deadline = now + self.store.plan.settling_seconds
+                self.deadline = now + self.record["settling_seconds"]
             self.change(next_state)
         if self.deferred_disable:
             if not self.external_stop():
@@ -770,6 +791,7 @@ class ExperimentRunner:
             if self.state != "paused":
                 return
         if self.state == "settling" and now >= self.deadline:
+            self.settled_pressure_mbar = self.point().pressure_mbar
             self.arm()
         elif self.state in CAPTURE_STATES:
             batch = self.vision.measurements(self.cursor)
@@ -819,6 +841,7 @@ class ExperimentRunner:
         self.release(error=str(error))
 
     def release(self, *, error="Sitzung beendet"):
+        self.settled_pressure_mbar = None
         if self.record and self.state in CAPTURE_STATES:
             try:
                 self.vision.abort(self.record["trial_id"])

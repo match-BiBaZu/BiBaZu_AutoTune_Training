@@ -315,9 +315,17 @@ class ReviewPage(QWidget):
         media_actions.addWidget(self.delete_video_button)
         media_actions.addWidget(self.delete_all_videos_button)
         root.addLayout(media_actions)
+        summary = QHBoxLayout()
         self.path_label = QLabel("Noch keine Kampagne geöffnet.")
         self.path_label.setWordWrap(True)
-        root.addWidget(self.path_label)
+        summary.addWidget(self.path_label, 1)
+        self.pending_summary = QLabel()
+        font = self.pending_summary.font()
+        font.setBold(True)
+        self.pending_summary.setFont(font)
+        self.pending_summary.setToolTip("Anzahl im Filter „Zu prüfen“ für die gesamte Kampagne.")
+        summary.addWidget(self.pending_summary)
+        root.addLayout(summary)
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
             [
@@ -413,6 +421,7 @@ class ReviewPage(QWidget):
             selected = self.selected()
             selected_id = selected["trial_id"] if selected else None
             rows = list(DatasetReader([self.store]).rows(include_excluded=True))
+            self.pending_summary.setText(f"Noch zu prüfen · {sum(map(self.needs_review, rows))}")
             self.reanalysis_button.setEnabled(bool(rows))
             self.confirm_automatic_button.setEnabled(
                 any(self.automatic_candidate(row) for row in rows)
@@ -423,13 +432,7 @@ class ReviewPage(QWidget):
                 for row in rows
                 if wanted == "Alle Versuche"
                 or (wanted == "Wiederholungen" and row["replaces_trial_id"])
-                or (
-                    wanted == "Zu prüfen"
-                    and not row["excluded"]
-                    and (
-                        row["label"] is None or (row["quality"] != "valid" and not row["reviewed"])
-                    )
-                )
+                or (wanted == "Zu prüfen" and self.needs_review(row))
                 or wanted == row["label"]
                 or (wanted == "Winkelwerte fehlen" and row["angle_review_required"])
                 or (wanted == "Abweichung zur Automatik" and row["automatic_review_conflict"])
@@ -439,6 +442,7 @@ class ReviewPage(QWidget):
             self.table.setRowCount(len(self.records))
             for index, row in enumerate(self.records):
                 replaces = row["replaces_trial_id"]
+                needs_review = self.needs_review(row)
                 trial_text = row["trial_id"][:10]
                 if replaces:
                     trial_text += " · Wiederholung"
@@ -477,10 +481,15 @@ class ReviewPage(QWidget):
                 for column, value in enumerate(values):
                     item = QTableWidgetItem(str(value))
                     item.setToolTip(str(value))
-                    if column == 0 and replaces:
-                        item.setToolTip(f"{value}\nWiederholt Versuch {replaces[:10]}")
-                        item.setBackground(QColor("#dbeafe"))
-                        item.setForeground(QColor("#1e3a8a"))
+                    if column == 0:
+                        if replaces:
+                            item.setToolTip(f"{value}\nWiederholt Versuch {replaces[:10]}")
+                        if needs_review:
+                            item.setBackground(QColor("#fef3c7"))
+                            item.setForeground(QColor("#78350f"))
+                        elif replaces:
+                            item.setBackground(QColor("#dbeafe"))
+                            item.setForeground(QColor("#1e3a8a"))
                     if row["angle_review_required"]:
                         item.setBackground(QColor("#fee2e2"))
                         item.setForeground(QColor("#991b1b"))
@@ -520,6 +529,7 @@ class ReviewPage(QWidget):
                 self.table.selectRow(index)
             self.select()
         except (OSError, ValueError, KeyError) as exc:
+            self.pending_summary.clear()
             QMessageBox.warning(self, "Datenprüfung", str(exc))
 
     def selected(self):
@@ -538,6 +548,7 @@ class ReviewPage(QWidget):
         self.clear_lift_button.setEnabled(False)
         self.belt_reference_px = None
         if self.store is None:
+            self.pending_summary.clear()
             self.confirm_automatic_button.setEnabled(False)
             self.reanalysis_button.setEnabled(False)
         if self.video_frames is not None:
@@ -906,6 +917,12 @@ class ReviewPage(QWidget):
         except (OSError, ValueError) as exc:
             self.refresh()
             QMessageBox.warning(self, "Datenprüfung", str(exc))
+
+    @staticmethod
+    def needs_review(row):
+        return not row["excluded"] and (
+            row["label"] is None or (row["quality"] != "valid" and not row["reviewed"])
+        )
 
     @staticmethod
     def automatic_candidate(row):

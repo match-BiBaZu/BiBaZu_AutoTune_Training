@@ -33,12 +33,23 @@ def utc_now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _manual_angle_label(plan):
+    angle = f"{plan.classification.target_angle_deg:.3f}".rstrip("0").rstrip(".")
+    signed_angle = plan.context.get("signed_angle_deg")
+    if signed_angle is None:
+        candidate = plan.snapshot.get("candidate") or {}
+        signed_angle = (candidate.get("turn") or {}).get("signed_angle_deg")
+    if type(signed_angle) in (int, float) and 0 < abs(signed_angle) <= 360:
+        sign = "+" if signed_angle > 0 else "-"
+        angle = sign + angle
+    return f"{angle}Grad"
+
+
 def _campaign_name(plan, mesh, created_utc):
     part = re.sub(r"[^\w.-]+", "-", Path(mesh).stem)[:48].strip("._-") or "Werkstueck"
     local_time = datetime.fromisoformat(created_utc).astimezone()
     if plan.context.get("kind") == "manual":
-        angle = f"{plan.classification.target_angle_deg:.3f}".rstrip("0").rstrip(".")
-        transition = f"{angle}Grad"
+        transition = _manual_angle_label(plan)
     else:
         source = plan.context["source_pose_id"]
         target = plan.context["target_pose_id"]

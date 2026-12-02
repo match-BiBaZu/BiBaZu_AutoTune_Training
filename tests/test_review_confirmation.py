@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from bibazu_autotune.engine import atomic_json
 from PyQt6.QtCore import QEvent
-from PyQt6.QtWidgets import QMessageBox
+from PyQt6.QtWidgets import QMessageBox, QPushButton
 
 from bibazu_autotune_training.models import BAD_REVIEW_REASON, GOOD_REVIEW_REASON
 from bibazu_autotune_training.review import ReviewPage
@@ -53,6 +53,39 @@ def review_case(tmp_path, plan_assets, monkeypatch, qt_application):
     page.close()
     page.deleteLater()
     qt_application.sendPostedEvents(page, QEvent.Type.DeferredDelete)
+
+
+@pytest.mark.parametrize("decision", ["Flipped", "Ungültig"])
+def test_review_count_is_campaign_wide_and_updates_after_decision(review_case, decision):
+    page, _, _, errors, _ = review_case
+    assert page.pending_summary.text() == "Noch zu prüfen · 1"
+    page.filter.setCurrentText("Ausgeschlossen")
+    assert page.pending_summary.text() == "Noch zu prüfen · 1"
+    page.filter.setCurrentText("Zu prüfen")
+    assert page.table.rowCount() == 1
+    actions = page.table.cellWidget(0, 8)
+    button = next(item for item in actions.findChildren(QPushButton) if item.text() == decision)
+    button.click()
+    assert page.table.rowCount() == 0
+    assert page.pending_summary.text() == "Noch zu prüfen · 0"
+    assert not errors
+
+
+def test_unresolved_trial_marking_takes_precedence_over_repeat(review_case):
+    page, store, records, errors, _ = review_case
+    assert page.table.item(4, 0).background().color().name() == "#fef3c7"
+    for record in records[3:]:
+        store.save_trial({**record, "replaces_trial_id": records[0]["trial_id"]})
+    page.refresh()
+
+    assert page.table.item(3, 0).background().color().name() == "#dbeafe"
+    item = page.table.item(4, 0)
+    assert item.background().color().name() == "#fef3c7"
+    assert f"Wiederholt Versuch {records[0]['trial_id'][:10]}" in item.toolTip()
+
+    page.quick_review(records[4]["trial_id"], None)
+    assert page.table.item(4, 0).background().color().name() == "#dbeafe"
+    assert not errors
 
 
 def test_confirm_automatic_is_campaign_wide_preserves_manual_and_is_idempotent(review_case):

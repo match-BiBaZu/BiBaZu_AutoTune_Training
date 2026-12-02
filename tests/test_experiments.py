@@ -81,13 +81,37 @@ def test_campaign_name_uses_stl_local_time_and_target_angle(plan_assets, tmp_pat
     first = CampaignStore.create(tmp_path / "runs", plan, assets={"mesh": mesh})
     second = CampaignStore.create(tmp_path / "runs", plan, assets={"mesh": mesh})
 
-    assert first.directory.name == "Äußerer-Hebel-CAD_2026-12-01_14-30_67.5Grad"
+    assert first.directory.name == "Äußerer-Hebel-CAD_2026-12-01_14-30_+67.5Grad"
     assert second.directory.name == first.directory.name + "_2"
     assert second.manifest["campaign_name"] == second.directory.name
     assert first.manifest["created_utc"] == created_utc
     assert first.campaign_id != second.campaign_id
     first.verify_assets()
     second.verify_assets()
+
+
+def test_campaign_name_distinguishes_opposite_manual_turns(plan_assets, tmp_path, monkeypatch):
+    plan, assets = plan_assets
+    monkeypatch.setattr("bibazu_autotune_training.storage.utc_now", lambda: "2026-12-01T14:30:45Z")
+    mesh_hash = plan.snapshot["mesh_sha256"]
+    positive = replace(
+        plan,
+        context=manual_context(
+            "part", mesh_hash, [0, 0, 0, 1], [0, 1, 0, 0], rotation_axis="y", signed_angle_deg=180
+        ),
+        classification=replace(plan.classification, target_angle_deg=180, camera_direction=-1),
+    )
+    negative = replace(
+        positive,
+        context=manual_context("part", mesh_hash, [0, 0, 0, 1], [0, 1, 0, 0]),
+        snapshot={**plan.snapshot, "candidate": {"turn": {"signed_angle_deg": -180}}},
+    )
+
+    plus = CampaignStore.create(tmp_path / "runs", positive, assets=assets)
+    minus = CampaignStore.create(tmp_path / "runs", negative, assets=assets)
+
+    assert plus.directory.name.endswith("_+180Grad")
+    assert minus.directory.name == plus.directory.name.replace("_+180Grad", "_-180Grad")
 
 
 def test_campaign_name_preserves_roadmap_pose_order(plan_assets, tmp_path):
@@ -104,16 +128,21 @@ def test_campaign_name_preserves_roadmap_pose_order(plan_assets, tmp_path):
     assert store.directory.name.endswith("_Pose-9-zu-2")
 
 
-def test_raster_visits_all_pairs_changing_only_one_axis(plan_assets):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_raster_visits_all_pairs_changing_only_one_axis(plan_assets, legacy):
     plan, _ = plan_assets
+    if legacy:
+        document = plan.to_dict()
+        del document["sweep_order"]
+        plan = ExperimentPlan.from_dict(document)
     plan.validate()
     points = plan.points()
-    assert [(p.pressure_mbar, p.pulse_duration_ms) for p in points] == [
-        (2000, 100),
-        (2100, 100),
-        (2100, 110),
-        (2000, 110),
-    ]
+    expected = (
+        [(2000, 100), (2100, 100), (2100, 110), (2000, 110)]
+        if legacy
+        else [(2000, 100), (2000, 110), (2100, 110), (2100, 100)]
+    )
+    assert [(p.pressure_mbar, p.pulse_duration_ms) for p in points] == expected
     for left, right in zip(points, points[1:], strict=False):
         assert (
             (left.pressure_mbar != right.pressure_mbar)
@@ -262,8 +291,12 @@ def test_confirm_each_combination_automatic_repetitions_and_separate_belt(experi
         assert len(vision.trials) == previous
         runner.confirm()
         runner.tick()
-        assert runner.state == "settling"
-        assert len(vision.trials) == previous
+        if index % 2 == 0:
+            assert runner.state == "settling"
+            assert len(vision.trials) == previous
+        else:
+            assert runner.state == "arming"
+            assert len(vision.trials) == previous + 1
         until("waiting")
         if not pressure.moving:
             # Confirming a series never starts the belt.
@@ -276,6 +309,10 @@ def test_confirm_each_combination_automatic_repetitions_and_separate_belt(experi
     assert len({r["trial_id"] for r in records}) == 8
     assert all(r["resolution"] == "accepted" for r in records)
     assert all(r["readback_parameters"] == r["requested_parameters"] for r in records)
+    arrays = [r["readback_parameters"]["arrays"][1] for r in records]
+    assert [a["pressure_mbar"] for a in arrays] == [2000] * 4 + [2100] * 4
+    assert [a["pulse_duration_ms"] for a in arrays] == [100, 100, 110, 110, 110, 110, 100, 100]
+    assert [r["settling_seconds"] for r in records] == [0.5, 0, 0, 0, 0.5, 0, 0, 0]
     assert all(
         (runner.store.trial_directory(r["trial_id"]) / "clip/manifest.json").is_file()
         for r in records
@@ -392,6 +429,9 @@ def test_completed_slot_stays_resolved_after_restart_and_campaign_move(experimen
     runner.tick()
     assert runner.state == "gate" and runner.slot == 2
     assert len(vision.trials) == 2  # Resume also requires confirmation.
+    runner.confirm()
+    runner.tick()
+    assert runner.state == "settling"
 
 
 def test_manual_corrections_are_auditable_and_export_keeps_quality(experiment, tmp_path):

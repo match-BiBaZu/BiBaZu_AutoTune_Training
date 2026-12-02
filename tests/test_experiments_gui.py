@@ -605,6 +605,18 @@ def test_impulse_grid_has_pressure_references_and_survives_candidate_selection(
     assert window.reference_table.rowCount() == 3
     window.confirm_setup.setChecked(True)
     plan = window.build_plan()
+    preview = window.raster_summary.toPlainText().splitlines()[1].split(" → ")
+    assert preview[:6] == [
+        "1000 mbar / 50 ms",
+        "1000 mbar / 100 ms",
+        "1000 mbar / 150 ms",
+        "1100 mbar / 150 ms",
+        "1100 mbar / 100 ms",
+        "1100 mbar / 50 ms",
+    ]
+    assert preview[:6] == [
+        f"{point.pressure_mbar} mbar / {point.pulse_duration_ms} ms" for point in plan.points()[:6]
+    ]
     pressures = []
     for row, duration in enumerate((50, 100, 150)):
         analytical = plan.snapshot["analytical_by_duration"][str(duration)]

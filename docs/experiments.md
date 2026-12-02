@@ -65,10 +65,11 @@ festlegen. Modellwarnungen und Werte außerhalb der SPS-Grenzen stehen in der
 Spalte **Hinweise**. Bei Änderungen an Bauteil oder Modell werden alte Werte
 ausgeblendet, bis erneut ein berechneter Kandidat festgelegt wurde.
 
-Die Reihenfolge ist schlangenförmig: Druck aufsteigend bei erster Impulsdauer,
-danach die nächste Impulsdauer und Druck absteigend. Zwischen zwei Kombinationen
-ändert sich nur eine der beiden Versuchsgrößen. Die Vorschau zeigt die Anzahl
-der Kombinationen, Wiederholungen und Versuche.
+Neue Kampagnen nehmen bei einem Druck alle Impulsdauern auf, bevor der Druck
+steigt. Die Impulsdauern laufen im ersten Druckblock aufsteigend, im nächsten
+absteigend. Zwischen zwei Kombinationen ändert sich damit jeweils eine der
+beiden Versuchsgrößen. Die Vorschau zeigt die Reihenfolge und die Anzahl der
+Kombinationen und Versuche. Gespeicherte Kampagnen behalten ihre Rasterreihenfolge.
 
 Vorgaben: fünf Wiederholungen, 100 mbar Druckschritt, 10 ms Dauerschritt,
 zwei Sekunden Einschwingzeit, 60 Sekunden Aufnahmezeitlimit. Alle sind einstellbar.
@@ -103,8 +104,9 @@ Aufnahmen gespeichert und zur Prüfung markiert.
    geht das auch per **Leertaste**. Dort startet **Reihen automatisch freigeben**
    die erste und alle folgenden Reihen automatisch. Der Kampagnenzähler zeigt
    die erledigten und geplanten regulären Versuche an, zum Beispiel `55/150`.
-4. Die Parameter werden übertragen, zurückgelesen und die eingestellte
-   Einschwingzeit abgewartet. Danach zeigt **BEREIT** die scharfe Kamera an.
+4. Die Parameter werden übertragen und zurückgelesen. Beim Start, nach einer
+   Pause oder Wiederaufnahme und bei einem Druckwechsel wird die eingestellte
+   Druck-Einschwingzeit abgewartet. Danach zeigt **BEREIT** die scharfe Kamera an.
 5. Das Band ausdrücklich über **Band starten** bedienen und das Bauteil in
    Ausgangslage zuführen. Nach vollständiger Speicherung wird die nächste
    Aufnahme derselben Kombination automatisch vorbereitet. Erst bei **BEREIT**
@@ -230,8 +232,9 @@ Auswertung füllt den Versuchsplatz unabhängig vom Flip-Ergebnis.
 **Die laufende Versuchsreihe wird dadurch nicht pausiert:** Sie führt zunächst
 alle eingestellten Wiederholungen ihrer Druck-/Impulsdauer-Kombination aus.
 Innerhalb derselben Reihe folgt die nächste Bauteilfreigabe direkt nach dem
-Speichern und erneuten Scharfschalten der Kamera. Die Druck-Einschwingzeit
-beginnt erst bei der nächsten bestätigten Kombination erneut.
+Speichern und erneuten Scharfschalten der Kamera. Bei gleichbleibendem Druck
+beginnt die nächste bestätigte Kombination nach dem Rücklesen ohne zusätzliche
+Druck-Einschwingzeit.
 
 Unter **Kamera und Kampagne → Wiederholung offener Versuche** wählt man:
 
@@ -246,9 +249,9 @@ Unter **Kamera und Kampagne → Wiederholung offener Versuche** wählt man:
 
 **Vorerst ohne Wiederholung weiter** verschiebt die Wiederholung. Am Ende bleibt
 der Wiederholungsbutton verfügbar. Ein Klick am Kampagnenende fährt die offenen
-Plätze in Rasterreihenfolge nacheinander ab. Vor jeder neuen Druck-/Impulsdauer-
-Kombination wartet die Anlage die eingestellte Einschwingzeit ab. Weitere
-Versuche derselben Kombination werden direkt aufeinanderfolgend aufgenommen.
+Plätze in Rasterreihenfolge nacheinander ab. Die Druck-Einschwingzeit gilt auch
+in der Wiederholungsrunde beim Wechsel des Drucks. Weitere Versuche derselben
+Kombination werden direkt aufeinanderfolgend aufgenommen.
 Jede Runde bearbeitet die zu Beginn offenen Plätze einmal. Erneut ungültige
 Versuche bleiben für eine weitere Runde offen. Die Seite **Wiederholungsrunde**
 zeigt gültige und offene Versuchsplätze, die verbleibenden Aufträge dieser Runde
@@ -289,8 +292,8 @@ wird kein weiterer Versuch gestartet; es werden keine Daten automatisch gelösch
 Neue Kampagnenordner unter `data/experiments/` erhalten automatisch einen Namen
 aus dem STL-Dateinamen, dem lokalen Datum mit Uhrzeit auf die Minute und dem
 Übergang, etwa `Kipphebel_2026-12-01_14-30_Pose-2-zu-5`. Bei manuellen Übergängen
-steht dort der Betrag des geplanten Drehwinkels, etwa
-`Kipphebel_2026-12-01_14-30_90Grad`. Bei Namensgleichheit wird `_2`, `_3` usw.
+enthält der Drehwinkel sein Vorzeichen, etwa `Kipphebel_2026-12-01_14-30_+180Grad`
+oder `Kipphebel_2026-12-01_14-30_-180Grad`. Bei Namensgleichheit wird `_2`, `_3` usw.
 angehängt. Ein Kampagnenordner kann vollständig verschoben werden. Interne
 Referenzen bleiben relativ.
 
@@ -554,14 +557,16 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
    Maximaldrehung verwendbar. Simulierte Versuche werden ausgespart.
 3. Unter **Physics-Informed Features** Gaußprozess, ordinalen Gaußprozess, Random Forest
-   oder neuronales Netzwerk (MLP) auswählen, einen Modellnamen eingeben und
-   **Trainieren und speichern** starten. Mehrere Modelle lassen sich gemeinsam starten.
-   Bei mindestens zwei logischen Kernen laufen bis zu zwei Aufträge gleichzeitig.
+   oder eines der beiden neuronalen Netzwerke auswählen. Das MLP hat 16 Neuronen in
+   einer versteckten Schicht. **MLP, 2 Schichten** hat 32 und 16 Neuronen. Einen
+   Modellnamen eingeben und **Trainieren und speichern** starten. Mehrere ausgewählte
+   Modelle können parallel trainieren.
    Erforderlich sind `flipped` und mindestens eine Gegenklasse (`not_flipped`
    oder `overflipped`) im gesamten ausgewählten Datensatz. Pro Bauteil kann die
    Klassenverteilung unterschiedlich sein. Bei zwei vorhandenen Klassen weist AutoTune
    die unbeobachtete Klasse als fehlende Schätzung aus. Für beide Gaußprozess-Modelle sind
-   höchstens 1.500 verwendbare Versuche pro Lauf möglich.
+   höchstens 2.500 verwendbare Versuche pro Lauf möglich. Größere Datensätze erhöhen
+   die Trainingsdauer und den Speicherbedarf der Gaußprozess-Modelle.
    Nach Änderungen in der Datenprüfung die Daten erneut einlesen.
 4. AutoTune öffnen, einen Kandidaten berechnen und **ML-Empfehlung …** wählen.
    Anschließend das Modell auswählen und das gewünschte Raster bewerten.

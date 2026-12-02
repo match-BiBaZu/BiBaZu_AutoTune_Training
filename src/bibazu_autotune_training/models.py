@@ -13,6 +13,8 @@ from bibazu_autotune.trial_context import validate_context
 LABELS = ("not_flipped", "flipped", "overflipped")
 DEFAULT_REPEAT_TIMING = "campaign_end"
 DEFAULT_SETTLING_SECONDS = 2.0
+PRESSURE_FIRST = "pressure_first"
+PULSE_FIRST = "pulse_first"
 GOOD_REVIEW_REASON = "Nach Sichtprüfung als gut freigegeben"
 BAD_REVIEW_REASON = "Als schlechte Daten ausgeschlossen"
 AUTOMATIC_REVIEW_REASON = "Automatisch gültige Auswertung gesammelt bestätigt"
@@ -87,6 +89,17 @@ class SweepPoint:
     pulse_duration_ms: int
 
 
+def sweep_pairs(pressures, durations, *, order=PRESSURE_FIRST):
+    if order == PULSE_FIRST:
+        for row, duration in enumerate(durations):
+            for pressure in pressures if row % 2 == 0 else reversed(pressures):
+                yield pressure, duration
+    else:
+        for row, pressure in enumerate(pressures):
+            for duration in durations if row % 2 == 0 else reversed(durations):
+                yield pressure, duration
+
+
 @dataclass(frozen=True)
 class ExperimentPlan:
     context: dict
@@ -107,6 +120,7 @@ class ExperimentPlan:
     belt_lift_threshold_px: float = 3.0
     measure_angular_velocity: bool = False
     measure_shape_features: bool = False
+    sweep_order: str = PRESSURE_FIRST
 
     def validate(self):
         if type(self.measure_angular_velocity) is not bool:
@@ -140,6 +154,8 @@ class ExperimentPlan:
         finite(self.settling_seconds, "Einschwingzeit", 0, 3600)
         finite(self.trial_timeout_seconds, "Versuchszeitlimit", 1, 3600)
         self.classification.validate()
+        if self.sweep_order not in (PRESSURE_FIRST, PULSE_FIRST):
+            raise ValueError("Unbekannte Rasterreihenfolge.")
         pressures = self.pressure.values(0, 6000)
         durations = self.pulse.values(1, 500)
         if len(pressures) * len(durations) * self.repetitions > 1000000:
@@ -151,11 +167,13 @@ class ExperimentPlan:
     @cached_property
     def _sweep_points(self):
         pressures = self.pressure.values(0, 6000)
-        result = []
-        for row, duration in enumerate(self.pulse.values(1, 500)):
-            for pressure in pressures if row % 2 == 0 else reversed(pressures):
-                result.append(SweepPoint(len(result), pressure, duration))
-        return tuple(result)
+        durations = self.pulse.values(1, 500)
+        return tuple(
+            SweepPoint(index, pressure, duration)
+            for index, (pressure, duration) in enumerate(
+                sweep_pairs(pressures, durations, order=self.sweep_order)
+            )
+        )
 
     def parameters_at(self, point, *, enabled=True):
         result = copy.deepcopy(self.parameters)
@@ -177,6 +195,7 @@ class ExperimentPlan:
         value.setdefault("capture_start_mode", None)  # Preserve legacy campaign trigger semantics.
         value.setdefault("presence_confirm_seconds", None)
         value.setdefault("uncertain_repeat_timing", "series_end")
+        value.setdefault("sweep_order", PULSE_FIRST)  # Keep archived point and slot indices.
         value["classification"].setdefault("algorithm_version", 1)
         value["pressure"] = SweepRange(**value["pressure"])
         value["pulse"] = SweepRange(**value["pulse"])

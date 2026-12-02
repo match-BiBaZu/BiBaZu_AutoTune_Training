@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -62,16 +63,17 @@ class TrainingPage(QWidget):
         form = QFormLayout()
         self.name = QLineEdit("Flipmodell")
         form.addRow("Modellname", self.name)
-        model_row = QHBoxLayout()
+        model_options = QGridLayout()
         self.model_checkboxes = {}
-        for model_kind in CLASSIFIERS:
+        for index, model_kind in enumerate(CLASSIFIERS):
+            row, column = divmod(index, 3)
             choice = QCheckBox(FLIP_MODEL_LABELS[model_kind])
             choice.setChecked(model_kind == GP_MODEL_KIND)
             choice.toggled.connect(self.update_training_selection)
             self.model_checkboxes[model_kind] = choice
-            model_row.addWidget(choice)
-        model_row.addStretch(1)
-        form.addRow(PHYSICS_INFORMED_FEATURES_LABEL, model_row)
+            model_options.addWidget(choice, row, column)
+        model_options.setColumnStretch(3, 1)
+        form.addRow(PHYSICS_INFORMED_FEATURES_LABEL, model_options)
         form.addRow("Speicherordner", QLabel(str(model_directory())))
         layout.addLayout(form)
         buttons = QHBoxLayout()
