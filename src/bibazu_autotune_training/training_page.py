@@ -10,9 +10,11 @@ from bibazu_autotune.ml.artifacts import (
     model_directory,
     read_metadata,
 )
+from bibazu_autotune.ml.features import FEATURE_VERSION, FILL_VERSION
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -30,7 +32,7 @@ from PyQt6.QtWidgets import (
 from .physics_informed_features import CLASSIFIERS
 from .physics_informed_features.dataset import read_campaigns
 from .physics_informed_features.training import validate_training_data
-from .training_jobs import run_training_jobs
+from .training_jobs import run_paired_training, run_training_jobs
 
 
 class TrainingWorker(QThread):
@@ -63,6 +65,13 @@ class TrainingPage(QWidget):
         form = QFormLayout()
         self.name = QLineEdit("Flipmodell")
         form.addRow("Modellname", self.name)
+        self.feature_mode = QComboBox()
+        self.feature_mode.addItem("Physik · 12 Merkmale", FEATURE_VERSION)
+        self.feature_mode.addItem("Physik und STL-Füllgrade · 20 Merkmale", FILL_VERSION)
+        self.feature_mode.addItem(
+            "Gepaarter Vergleich · gleiche Versuche und Testwerkstücke", "paired"
+        )
+        form.addRow("Merkmalsatz", self.feature_mode)
         model_options = QGridLayout()
         self.model_checkboxes = {}
         for index, model_kind in enumerate(CLASSIFIERS):
@@ -103,6 +112,7 @@ class TrainingPage(QWidget):
         self.report = QTextBrowser()
         layout.addWidget(self.report, 2)
         self.name.textChanged.connect(self.update_controls)
+        self.feature_mode.currentIndexChanged.connect(self.invalidate)
         self.invalidate()
 
     def running(self):
@@ -162,6 +172,7 @@ class TrainingPage(QWidget):
             self.remove,
             self.campaigns,
             self.name,
+            self.feature_mode,
             *self.model_checkboxes.values(),
         ):
             widget.setEnabled(not busy)
@@ -222,12 +233,15 @@ class TrainingPage(QWidget):
         self.dataset = None
         self.report.clear()
         self.status.setText("Lese Kampagnen und berechne Merkmale …")
-        self.start_worker(lambda _progress: read_campaigns(paths), self.show_dataset)
+        mode = self.feature_mode.currentData()
+        version = FILL_VERSION if mode == "paired" else mode
+        self.start_worker(lambda _progress: read_campaigns(paths, version), self.show_dataset)
 
     def show_dataset(self, data):
         self.dataset = data
         counts = data.counts
         lines = [
+            self.feature_mode.currentText(),
             f"{len(data.labels)} verwendbare Versuche · {len(data.by_part)} Bauteile · "
             f"{len(data.campaigns)} Kampagnen",
             " · ".join(f"{label}: {counts[label]}" for label in FLIP_CLASSES),
@@ -238,6 +252,12 @@ class TrainingPage(QWidget):
         if data.excluded:
             lines.extend(("", "Nicht verwendet:"))
             lines.extend(f"{count} × {reason}" for reason, count in data.excluded.items())
+        if data.geometry_exclusions:
+            lines.extend(("", "Geometrieprüfung je Versuch (Kampagne / Versuch)"))
+            lines.extend(
+                f"{campaign} / {trial} · {reason}"
+                for campaign, trial, reason in data.geometry_exclusions
+            )
         self.report.setPlainText("\n".join(lines))
         self.update_training_selection()
 
@@ -253,32 +273,76 @@ class TrainingPage(QWidget):
         directory = model_directory()
         labels = " und ".join(FLIP_MODEL_LABELS[kind] for kind in kinds)
         self.status.setText(f"Training startet für {labels} …")
+        run = (
+            run_paired_training
+            if self.feature_mode.currentData() == "paired"
+            else run_training_jobs
+        )
         self.start_worker(
-            lambda progress: run_training_jobs(dataset, names, directory, progress),
+            lambda progress: run(dataset, names, directory, progress),
             self.show_models,
         )
 
     def show_models(self, results):
         statuses = []
         reports = [self.report.toPlainText()]
+        paired = self.feature_mode.currentData() == "paired"
+        comparisons = {}
         for result in results:
             label = FLIP_MODEL_LABELS[result.model_kind]
+            if paired:
+                label += f" · {result.feature_version}"
             if result.path is None:
                 status = f"Fehler: {result.error}"
                 reports.append(f"{label}\n{status}")
             else:
-                status, lines = self.model_report(result.path)
+                try:
+                    metadata = read_metadata(result.path)
+                    status, lines = self.model_report(metadata)
+                    if paired:
+                        comparisons.setdefault(result.model_kind, {})[result.feature_version] = (
+                            metadata
+                        )
+                except (OSError, ValueError, KeyError) as exc:
+                    status, lines = "Modell gespeichert", [f"Prüfbericht nicht lesbar: {exc}"]
                 reports.append("\n".join([label, str(result.path), *lines]))
             statuses.append(f"{label} · {status}")
+        if paired:
+            reports.extend(
+                self.comparison_report(kind, models) for kind, models in comparisons.items()
+            )
         self.status.setText("\n".join(statuses))
         self.report.setPlainText("\n\n".join(reports))
 
-    def model_report(self, path):
-        try:
-            metadata = read_metadata(path)
-            validation = metadata["validation"]
-        except (OSError, ValueError, KeyError) as exc:
-            return "Modell gespeichert", [f"Prüfbericht nicht lesbar: {exc}"]
+    def comparison_report(self, kind, models):
+        first = next(iter(models.values()))
+        comparison = first["comparison"]
+        lines = [f"{FLIP_MODEL_LABELS[kind]} · {len(comparison['trial_ids'])} gemeinsame Versuche"]
+        for i, parts in enumerate(comparison["test_parts_by_fold"], 1):
+            lines.append(f"Testwerkstücke Fold {i} · " + ", ".join(parts))
+        if len(models) != 2 or any(
+            m["validation"]["status"] != "validated" for m in models.values()
+        ):
+            return "\n".join([*lines, "Vergleich ungeprüft."])
+        baseline = models[FEATURE_VERSION]["validation"]
+        extended = models[FILL_VERSION]["validation"]
+        lines.append("Werkstück · Log Loss · Brier flipped (jeweils Physik / mit Füllgraden)")
+
+        def metrics(name, a, b):
+            return (
+                f"{name} · {a['log_loss']:.4f} / {b['log_loss']:.4f} · "
+                f"{a['brier_flipped']:.4f} / {b['brier_flipped']:.4f}"
+            )
+
+        lines.append(metrics("Gesamt", baseline, extended))
+        for part, values in baseline["by_part"].items():
+            lines.append(
+                metrics(self.dataset.by_part[part]["name"], values, extended["by_part"][part])
+            )
+        return "\n".join(lines)
+
+    def model_report(self, metadata):
+        validation = metadata["validation"]
         if validation["status"] == "validated":
             status = (
                 f"Modell gespeichert · {validation['folds']} Gruppenfalten · "

@@ -120,7 +120,7 @@ class ExperimentPlan:
     measure_shape_features: bool = False
     sweep_order: str = PRESSURE_FIRST
 
-    def validate(self):
+    def validate(self, *, require_pose=True):
         if type(self.measure_angular_velocity) is not bool:
             raise ValueError("Winkelgeschwindigkeit muss ein- oder ausgeschaltet sein.")
         if type(self.measure_shape_features) is not bool:
@@ -133,7 +133,8 @@ class ExperimentPlan:
             raise ValueError("Ungültiger Zeitpunkt für unsichere Wiederholungen.")
         if self.capture_start_mode not in {None, "presence", "motion", "hardware", "manual"}:
             raise ValueError("Unbekannter Kamera-Startmodus.")
-        validate_context(self.context)
+        if require_pose:
+            validate_context(self.context)
         parameters = validate_parameters(self.parameters)
         if type(self.array_index) is not int or self.array_index not in range(1, 5):
             raise ValueError("Genau ein physisches Array 1–4 auswählen.")
@@ -184,8 +185,10 @@ class ExperimentPlan:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, value):
+    def from_dict(cls, value, *, require_pose=True):
         value = copy.deepcopy(value)
+        if not require_pose:
+            value.setdefault("context", {})
         # Older campaign manifests still contain the retired measurement settings.
         value.pop("measure_belt_lift", None)
         value.pop("belt_lift_threshold_px", None)
@@ -199,7 +202,7 @@ class ExperimentPlan:
         value["pulse"] = SweepRange(**value["pulse"])
         value["classification"] = ClassificationConfig(**value["classification"])
         result = cls(**value)
-        result.validate()
+        result.validate(require_pose=require_pose)
         return result
 
 

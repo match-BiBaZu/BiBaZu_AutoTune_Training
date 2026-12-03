@@ -32,10 +32,11 @@ def validation_folds(features, labels, groups):
     return folds
 
 
-def validate_on_parts(features, labels, groups, progress, *, create_model):
+def validate_on_parts(features, labels, groups, progress, *, create_model, folds=None):
     from sklearn.metrics import confusion_matrix, log_loss
 
-    folds = validation_folds(features, labels, groups)
+    if folds is None:
+        folds = validation_folds(features, labels, groups)
     if not folds:
         return {"status": "unvalidated", "folds": 0}
 
@@ -75,7 +76,14 @@ def validate_on_parts(features, labels, groups, progress, *, create_model):
 
 
 def train_and_save(
-    dataset, name, directory=None, progress=lambda _message: None, *, model_kind=GP_MODEL_KIND
+    dataset,
+    name,
+    directory=None,
+    progress=lambda _message: None,
+    *,
+    model_kind=GP_MODEL_KIND,
+    folds=None,
+    comparison=None,
 ):
     from threadpoolctl import threadpool_limits
 
@@ -85,7 +93,7 @@ def train_and_save(
     estimator = create_model()
     with threadpool_limits(limits=1):
         validation = validate_on_parts(
-            features, labels, dataset.groups, progress, create_model=create_model
+            features, labels, dataset.groups, progress, create_model=create_model, folds=folds
         )
         progress(f"Trainiere {FLIP_MODEL_LABELS[model_kind]} auf allen ausgewählten Versuchen …")
         estimator.fit(features, labels)
@@ -102,7 +110,14 @@ def train_and_save(
                 [features.min(axis=0), features.max(axis=0)]
             ).tolist(),
             "validation": validation,
+            **({"comparison": comparison} if comparison is not None else {}),
+            **(
+                {"geometry_exclusions": dataset.geometry_exclusions}
+                if dataset.geometry_exclusions
+                else {}
+            ),
         },
         directory,
         model_kind=model_kind,
+        feature_version=dataset.feature_version,
     )

@@ -528,7 +528,8 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
 1. Unter **Modelltraining** mehrere `campaign.json` auswählen. Über **Kampagne
    aus Datenprüfung hinzufügen** lässt sich auch die dort geöffnete Kampagne
    zur Liste hinzufügen. Kampagnen verschiedener Bauteile ergeben einen gemeinsamen Datensatz.
-2. **Daten einlesen** zeigt die Klassen je Bauteil und die Ausschlussgründe.
+2. Unter **Merkmalsatz** Physik, Physik mit STL-Füllgraden oder den gepaarten Vergleich
+   wählen. **Daten einlesen** zeigt die Klassen je Bauteil und die Ausschlussgründe.
    Das Training verwendet bestätigte SPS-Sollwerte und gültige automatische oder
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
    Maximaldrehung verwendbar. Simulierte Versuche werden ausgespart.
@@ -547,12 +548,32 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
 4. AutoTune öffnen, einen Kandidaten berechnen und **ML-Empfehlung …** wählen.
    Anschließend das Modell auswählen und das gewünschte Raster bewerten.
 
-Alle Klassifikatoren verwenden den Merkmalsatz `physics-v1`. Zu den Eingangsmerkmalen
+Alle Klassifikatoren unterstützen beide Merkmalsätze. Zu den zwölf Eingaben von `physics-v1`
 gehören die SPS-Sollwerte und der analytische Überdruck für die jeweilige Impulsdauer.
 Hinzu kommen Masse, Trägheitsmoment an der Kippkante, Hubhöhe, Hebelarm,
 wirksame Düsenfläche, Zielwinkel, Offset,
 Bandgeschwindigkeit und Verzögerung. Der analytische Druck wird aus dem
 archivierten Analysezustand mit der aktuellen gemeinsamen Formel berechnet.
+
+`physics-fill-2x2x2-v1` hängt acht Materialanteile der vollständigen STL in ihrer
+Ausgangspose an. Die eng umschließende Box wird entlang Höhe (H), Querrichtung (Q)
+und Kippkante (L) halbiert. H zeigt von der aktiven Bandfläche weg, L folgt dem
+vorzeichenbehafteten Drehbefehl und Q ergibt sich aus H × L. Jede Zelle enthält
+32³ der insgesamt 64³ Voxelmittelpunkte. Ihr Wert ist der Anteil der im Material
+liegenden Punkte. Die Spalten laufen von `fill_h0_q0_l0` bis `fill_h1_q1_l1`,
+mit L als schnellstem Index.
+
+Beim Einlesen am IPC rekonstruiert das Training die Füllgrade aus den archivierten
+Geometrie- und Prozessangaben. Bei 180° muss der Drehsinn aus dem Kandidaten oder
+Drehbefehl hervorgehen. Der Bericht nennt betroffene Kampagnen und Versuchs-IDs,
+wenn sich eine Konfiguration nicht eindeutig rekonstruieren lässt.
+
+Der **gepaarte Vergleich** verwendet für beide Schemata die Schnittmenge der
+gültigen Versuchs-IDs und dieselben nach STL-Hash gebildeten Testfalten. Der Bericht
+stellt Log Loss und Brier-Score für `flipped` gesamt und pro Werkstück gegenüber.
+Die beiden Modellordner dokumentieren die Vergleichskennung, Versuchs-IDs und Testwerkstücke.
+Für die Bewertung des Zusatznutzens werden gelabelte Flipversuche mit unterschiedlichen
+Füllgradverteilungen benötigt.
 
 Für die Kreuzvalidierung werden vollständige Bauteile anhand des STL-Hashes
 zurückgehalten. Die GUI zeigt Log Loss, den Brier-Score für `flipped` und die Konfusionsmatrix

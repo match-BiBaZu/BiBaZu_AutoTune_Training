@@ -192,13 +192,13 @@ class CampaignStore:
                     raise ValueError("Verknüpfungen im Kampagnenordner verhindern das Löschen.")
         shutil.rmtree(target)
 
-    def __init__(self, directory):
+    def __init__(self, directory, *, require_pose=True):
         self.directory = Path(directory).resolve()
         self.manifest = read_json(self.directory / "campaign.json")
         if self.manifest.get("schema_version") != SCHEMA_VERSION:
             raise ValueError("Nicht unterstützte Kampagnenversion.")
         self.campaign_id = self.manifest["campaign_id"]
-        self.plan = ExperimentPlan.from_dict(self.manifest["plan"])
+        self.plan = ExperimentPlan.from_dict(self.manifest["plan"], require_pose=require_pose)
 
     @classmethod
     def create(cls, root, plan, *, assets=None, metadata=None):

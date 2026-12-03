@@ -5,11 +5,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import yaml
 from bibazu_autotune.ml.artifacts import FLIP_CLASSES
-from bibazu_autotune.ml.features import context_from_snapshot
+from bibazu_autotune.ml.features import (
+    FEATURE_VERSION,
+    FILL_VERSION,
+    context_from_snapshot,
+    feature_list,
+)
 
 from ..runner import parameters_match
 from ..storage import CampaignStore
+from .archived_geometry import campaign_fills
 
 
 @dataclass(frozen=True)
@@ -20,6 +27,9 @@ class TrainingData:
     campaigns: tuple[str, ...]
     excluded: dict
     by_part: dict
+    feature_version: str = FEATURE_VERSION
+    trial_ids: tuple[tuple[str, str], ...] = ()
+    geometry_exclusions: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def counts(self):
@@ -53,14 +63,18 @@ def trial_label(record, annotation):
     return None, "Keine gültige Flipklasse"
 
 
-def read_campaigns(paths):
+def read_campaigns(paths, feature_version=FEATURE_VERSION):
+    width = len(feature_list(feature_version))
     rows, labels, groups = [], [], []
+    trial_ids, geometry_exclusions = [], []
     seen, used = set(), []
     exclusions = Counter()
     by_part = {}
     for path in paths:
         try:
-            store = CampaignStore(Path(path))
+            # Acquisition requires a complete pose. Read-only training can still
+            # use the archived physics or reconstruct the pose from other evidence.
+            store = CampaignStore(Path(path), require_pose=False)
             trials = store.trials()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise ValueError(f"Kampagne {path} kann nicht gelesen werden: {exc}") from exc
@@ -75,12 +89,26 @@ def read_campaigns(paths):
             continue
         snapshot = store.plan.snapshot
         part = snapshot.get("mesh_sha256")
+        if not part:
+            hashes = {
+                a.get("sha256")
+                for a in store.manifest.get("assets", [])
+                if a.get("kind") == "mesh" and a.get("sha256")
+            }
+            if len(hashes) == 1:
+                part = hashes.pop()
         if not isinstance(part, str) or not part:
             exclusions["STL-Kennung fehlt"] += len(trials)
+            if feature_version == FILL_VERSION:
+                geometry_exclusions.extend(
+                    (store.campaign_id, record["trial_id"], "STL-Kennung fehlt")
+                    for record in trials
+                )
             continue
-        part_name = store.plan.context.get("part_name") or part[:12]
+        part_name = (store.plan.context or {}).get("part_name") or part[:12]
         used_before = len(rows)
         references = {}
+        fills, geometry_error = None, None
         for record in trials:
             label, reason = trial_label(record, store.annotation(record["trial_id"]))
             if reason:
@@ -97,23 +125,53 @@ def read_campaigns(paths):
                 duration = array["pulse_duration_ms"]
                 # A campaign fixes the hardware setup and varies pressure and duration only.
                 if duration not in references:
-                    context = context_from_snapshot(snapshot, requested, array_index)
+                    context = context_from_snapshot(
+                        snapshot,
+                        requested,
+                        array_index,
+                        target_angle_deg=store.plan.classification.target_angle_deg,
+                    )
                     references[duration] = context, context.analytical_gauge(duration)
                 context, analytical = references[duration]
-                rows.append(context.row(array["pressure_mbar"], duration, analytical))
+                row = context.row(array["pressure_mbar"], duration, analytical)
             except (ValueError, TypeError, OverflowError, KeyError, IndexError) as exc:
                 exclusions[f"Merkmale unvollständig: {exc}"] += 1
                 continue
+            if feature_version == FILL_VERSION:
+                if fills is None and geometry_error is None:
+                    try:
+                        fills = campaign_fills(store, context.configuration)
+                    except (
+                        OSError,
+                        ValueError,
+                        TypeError,
+                        KeyError,
+                        IndexError,
+                        yaml.YAMLError,
+                    ) as exc:
+                        geometry_error = f"Geometrie unvollständig: {exc}"
+                if geometry_error:
+                    exclusions[geometry_error] += 1
+                    geometry_exclusions.append(
+                        (store.campaign_id, record["trial_id"], geometry_error)
+                    )
+                    continue
+                row += fills
+            rows.append(row)
+            trial_ids.append((store.campaign_id, record["trial_id"]))
             labels.append(label)
             groups.append(part)
             by_part.setdefault(part, {"name": part_name, "counts": Counter()})["counts"][label] += 1
         if len(rows) > used_before:
             used.append(store.campaign_id)
     return TrainingData(
-        np.asarray(rows, dtype=float),
+        np.asarray(rows, dtype=float).reshape(-1, width),
         tuple(labels),
         tuple(groups),
         tuple(used),
         dict(exclusions),
         by_part,
+        feature_version,
+        tuple(trial_ids),
+        tuple(geometry_exclusions),
     )
