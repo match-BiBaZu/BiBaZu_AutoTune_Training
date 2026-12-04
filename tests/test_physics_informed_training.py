@@ -325,7 +325,8 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
         assert "Bauteil war nicht in den Trainingsdaten" in dialog.status.text()
         assert f"keine Schätzung für {missing}" in dialog.status.text()
         assert missing not in dialog.grid.rows[0].probabilities
-        assert dialog.grid.data(dialog.grid.index(0, 3 + FLIP_CLASSES.index(missing))) == "—"
+        column = dialog.grid.headers.index(f"P({missing})")
+        assert dialog.grid.data(dialog.grid.index(0, column)) == "—"
         dialog.duration[1].setValue(110)
         assert dialog.grid.rowCount() == 0
     finally:

@@ -545,8 +545,9 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    höchstens 2.500 verwendbare Versuche pro Lauf möglich. Größere Datensätze erhöhen
    die Trainingsdauer und den Speicherbedarf der Gaußprozess-Modelle.
    Nach Änderungen in der Datenprüfung die Daten erneut einlesen.
-4. AutoTune öffnen, einen Kandidaten berechnen und **ML-Empfehlung …** wählen.
-   Anschließend das Modell auswählen und das gewünschte Raster bewerten.
+4. In AutoTune das Werkstück und seine Posen wählen und direkt **ML-Empfehlung …**
+   öffnen. Im Dialog Aufbau und Bandgeschwindigkeit wählen, das Modell auswählen
+   und das gewünschte Raster bewerten.
 
 Alle Klassifikatoren unterstützen beide Merkmalsätze. Zu den zwölf Eingaben von `physics-v1`
 gehören die SPS-Sollwerte und der analytische Überdruck für die jeweilige Impulsdauer.

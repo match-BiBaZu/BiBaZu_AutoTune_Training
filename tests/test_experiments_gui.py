@@ -556,7 +556,13 @@ def test_gui_continues_uncertain_series_and_offers_deferred_repeat(
     assert window.repeat_uncertain_button.isEnabled()
     assert not window.automatic_series.isChecked()
     window.repeat_uncertain_button.click()
-    wait(lambda: window.repeat_active and window.repeat_remaining.text() == "4")
+    wait(
+        lambda: (
+            window.repeat_active
+            and window.repeat_remaining.text() == "4"
+            and window.state in {"applying", "settling", "waiting", "recording"}
+        )
+    )
     assert window.repeat_pause.isEnabled()
     assert "2000 mbar" in window.repeat_combination.text()
     wait(
