@@ -109,9 +109,9 @@ Aufnahmen gespeichert und zur Prüfung markiert.
    Druck-Einschwingzeit abgewartet. Danach zeigt **BEREIT** die scharfe Kamera an.
 5. Das Band ausdrücklich über **Band starten** bedienen und das Bauteil in
    Ausgangslage zuführen. Nach vollständiger Speicherung wird die nächste
-   Aufnahme derselben Kombination automatisch vorbereitet. Erst bei **BEREIT**
-   das nächste Bauteil zuführen. Die manuelle Rückführung richtet das Bauteil
-   jedes Mal wieder in der Ausgangspose aus.
+   Aufnahme derselben Kombination automatisch vorbereitet. **BEREIT** zeigt
+   an, dass die Kamera den neuen Versuch angenommen hat. Die manuelle
+   Rückführung richtet das Bauteil jedes Mal wieder in der Ausgangspose aus.
 
 Neue Kampagnen verwenden unter **Kamera und Kampagne → Durchlauferkennung**
 standardmäßig **Bauteil im Bild · ohne Hardwaretrigger**. Die Kamera zeichnet
@@ -121,8 +121,16 @@ vor einem eindeutigen Positionssprung vom Auslauf zum Einlauf. Die aktuelle
 Kamera-GUI muss diese API-Erweiterung unterstützen und nach einem Update neu
 gestartet werden. Nach jedem Versuch wird ihre vorherige Aufnahmekonfiguration
 wiederhergestellt. Ist beim Scharfschalten bereits ein Bauteil sichtbar, wartet
-die Kamera auf mindestens 50 ms freies Bild. Das nächste Teil erst zuführen,
-wenn **BEREIT** angezeigt wird und der Messbereich frei ist.
+die Kamera normalerweise auf mindestens 50 ms freies Bild.
+
+Mit aktueller Kamera-GUI puffert die kompakte Videoaufnahme den Beginn des
+Folgeteils innerhalb derselben Druck-/Impulskombination für höchstens eine Sekunde
+und innerhalb des vorhandenen RAM-Limits. Das funktioniert nach einem
+eindeutig erkannten Durchlaufende. Der nächste Versuch verwendet die
+gepufferten Bilder mit ihren ursprünglichen Zeitstempeln. Bei überlappenden
+Konturen oder einer längeren Speicherpause kann ein Teil weiterhin fehlen.
+Nach einem Parameterwechsel oder einer Pause wieder auf **BEREIT** warten.
+Mit älterer Kamera-GUI erst bei **BEREIT** und freiem Messbereich zuführen.
 
 **Bauteilbestätigung** verlangt bei neuen Kampagnen standardmäßig 100 ms
 (einstellbar 50–500 ms) mit mindestens drei aufeinanderfolgenden, gültigen Bildern:
@@ -231,8 +239,9 @@ ebenfalls offen. Eine gültige automatische oder manuelle Einstufung der letzten
 Auswertung füllt den Versuchsplatz unabhängig vom Flip-Ergebnis.
 **Die laufende Versuchsreihe wird dadurch nicht pausiert:** Sie führt zunächst
 alle eingestellten Wiederholungen ihrer Druck-/Impulsdauer-Kombination aus.
-Innerhalb derselben Reihe folgt die nächste Bauteilfreigabe direkt nach dem
-Speichern und erneuten Scharfschalten der Kamera. Bei gleichbleibendem Druck
+Innerhalb derselben Reihe folgt die nächste Bauteilfreigabe nach Speicherung
+und Auswertung. Die Kamera kann die ersten Bilder des Folgeteils währenddessen
+puffern. Bei gleichbleibendem Druck
 beginnt die nächste bestätigte Kombination nach dem Rücklesen ohne zusätzliche
 Druck-Einschwingzeit.
 

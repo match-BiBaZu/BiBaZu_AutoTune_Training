@@ -84,6 +84,30 @@ def test_older_plans_default_to_no_optional_measurements(experiment):
     runner.check_capture_support(plan)
 
 
+def test_handoff_only_links_successive_attempts_within_one_series(
+    experiment, plan_assets, tmp_path, monkeypatch
+):
+    runner, _, vision, _, until, _ = experiment
+    caps, start = vision.capabilities, vision.start
+    requests = []
+
+    def observe(*args, buffer_following=False, previous_trial_id=None, **kwargs):
+        requests.append((args[1], buffer_following, previous_trial_id))
+        return start(*args, **kwargs)
+
+    monkeypatch.setattr(vision, "capabilities", lambda: caps() | {"presence_trial_handoff": True})
+    monkeypatch.setattr(vision, "start", observe)
+    compact(experiment, plan_assets, tmp_path, capture_start_mode="presence")
+    runner.confirm()
+    until("gate")
+
+    first, second, third, fourth = requests
+    assert first[1:] == (True, None)
+    assert second[1:] == (False, first[0])
+    assert third[1:] == (True, None)
+    assert fourth[1:] == (False, third[0])
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_shape_csv_respects_campaign_and_export_choice(
     experiment, plan_assets, tmp_path, monkeypatch, enabled

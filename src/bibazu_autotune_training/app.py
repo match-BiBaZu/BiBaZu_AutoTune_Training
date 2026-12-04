@@ -73,7 +73,7 @@ from .models import (
 )
 from .paths import default_output_directory, repository_root
 from .review import AngleCurve, ReviewPage
-from .runner import ExperimentRunner
+from .runner import CAPTURE_STATES, ExperimentRunner
 from .storage import CampaignStore, inside
 from .training_page import TrainingPage
 
@@ -177,9 +177,9 @@ class AcquisitionWorker(QThread):
             while True:
                 try:
                     # Poll sooner around capture handoff without adding live-stream traffic.
-                    handoff = runner.state in {"archiving", "arming", "saving"}
+                    handoff = runner.state in CAPTURE_STATES or runner.state == "archiving"
                     _, _, generation, name, arguments = self.commands.get(
-                        timeout=0.05 if handoff else 0.1
+                        timeout=0.02 if handoff else 0.1
                     )
                 except queue.Empty:
                     generation, name, arguments = self.generation, None, ()
