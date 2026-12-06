@@ -1,7 +1,7 @@
 # BiBaZu AutoTune Training
 
 Eigenständige Desktop-Anwendung für Datenerfassung, Datenprüfung und das Training
-von Gaußprozess, ordinalem Gaußprozess, Random Forest und einem neuronalen Netzwerk (MLP)
+von Gaußprozess, ordinalem Gaußprozess, Random Forest und mehreren neuronalen Netzwerken (MLP)
 für zwei oder drei Flipklassen mit **Physics-Informed Features**.
 Der Workflow und seine Tests
 liegen in diesem Repository. AutoTune bleibt die gemeinsame Python-Abhängigkeit

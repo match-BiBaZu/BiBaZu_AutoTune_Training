@@ -543,9 +543,13 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
    Maximaldrehung verwendbar. Simulierte Versuche werden ausgespart.
 3. Unter **Physics-Informed Features** Gaußprozess, ordinalen Gaußprozess, Random Forest
-   oder eines der beiden neuronalen Netzwerke auswählen. Das MLP hat 16 Neuronen in
-   einer versteckten Schicht. **MLP, 2 Schichten** hat 32 und 16 Neuronen. Einen
-   Modellnamen eingeben und **Trainieren und speichern** starten. Mehrere ausgewählte
+   oder eines der neuronalen Netzwerke auswählen. Das MLP hat 16 Neuronen in
+   einer versteckten Schicht. **MLP, 2 Schichten** hat 32 und 16 Neuronen.
+   **MLP, 4 Schichten** hat 32, 16, 8 und 4 Neuronen in den versteckten Schichten.
+   **Ordinales MLP** lernt mit 16 Neuronen einen gemeinsamen Wert und nutzt gelernte
+   Schwellen, um die Wahrscheinlichkeiten der geordneten Klassen `not_flipped`,
+   `flipped` und `overflipped` zu bestimmen. Einen Modellnamen eingeben und
+   **Trainieren und speichern** starten. Mehrere ausgewählte
    Modelle können parallel trainieren.
    Erforderlich sind `flipped` und mindestens eine Gegenklasse (`not_flipped`
    oder `overflipped`) im gesamten ausgewählten Datensatz. Pro Bauteil kann die

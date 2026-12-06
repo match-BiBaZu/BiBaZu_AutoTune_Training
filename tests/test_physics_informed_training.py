@@ -12,9 +12,11 @@ from bibazu_autotune.ml.artifacts import (
     DEEP_MLP_MODEL_KIND,
     FLIP_CLASSES,
     FLIP_MODEL_LABELS,
+    FOUR_LAYER_MLP_MODEL_KIND,
     GP_MODEL_KIND,
     MLP_MODEL_KIND,
     ORDINAL_GP_MODEL_KIND,
+    ORDINAL_MLP_MODEL_KIND,
     PHYSICS_INFORMED_FEATURES,
     PHYSICS_INFORMED_FEATURES_LABEL,
     RANDOM_FOREST_MODEL_KIND,
@@ -40,7 +42,9 @@ from bibazu_autotune_training.physics_informed_features.gaussian_process import 
 )
 from bibazu_autotune_training.physics_informed_features.neural_network import (
     create_deep_mlp,
+    create_four_layer_mlp,
     create_mlp,
+    create_ordinal_mlp,
 )
 from bibazu_autotune_training.physics_informed_features.training import (
     train_and_save,
@@ -193,17 +197,19 @@ def test_reviewed_labels_without_angles_and_missing_class_detection(plan_assets,
     assert read_metadata(path)["validation"]["status"] == "unvalidated"
 
 
-def test_ordinal_gp_learns_ordered_intervals():
+@pytest.mark.parametrize("create_model", [create_ordinal_gp, create_ordinal_mlp])
+def test_ordinal_model_learns_ordered_intervals(create_model):
     X = np.linspace(-2, 2, 31)[:, None]
     labels = np.asarray(FLIP_CLASSES)[np.digitize(X[:, 0], (-0.6, 0.6))]
     points = [[-1.4], [0.0], [1.4], [100.0]]
     with threadpool_limits(limits=1):
-        estimator = create_ordinal_gp().fit(X, labels)
+        estimator = create_model().fit(X, labels)
         probabilities = estimator.predict_proba(points)
         assert tuple(estimator.predict(points[:3])) == FLIP_CLASSES
 
     assert tuple(estimator.classes_) == FLIP_CLASSES
-    assert np.all(np.diff(estimator.steps[-1][1].thresholds_) > 0)
+    assert np.all(np.diff(probabilities[:3, 0]) < 0)
+    assert np.all(np.diff(probabilities[:3, 2]) > 0)
     assert np.isfinite(probabilities).all()
     assert (probabilities >= 0).all()
     np.testing.assert_allclose(probabilities.sum(axis=1), 1)
@@ -214,7 +220,9 @@ def test_ordinal_gp_learns_ordered_intervals():
     [
         (MLP_MODEL_KIND, create_mlp),
         (DEEP_MLP_MODEL_KIND, create_deep_mlp),
+        (FOUR_LAYER_MLP_MODEL_KIND, create_four_layer_mlp),
         (ORDINAL_GP_MODEL_KIND, create_ordinal_gp),
+        (ORDINAL_MLP_MODEL_KIND, create_ordinal_mlp),
     ],
 )
 @pytest.mark.parametrize("outcomes", [("not_flipped", "flipped", "flipped"), FLIP_CLASSES])
@@ -262,6 +270,8 @@ def test_scaled_model_export_preserves_class_probabilities(
         RANDOM_FOREST_MODEL_KIND,
         MLP_MODEL_KIND,
         DEEP_MLP_MODEL_KIND,
+        FOUR_LAYER_MLP_MODEL_KIND,
+        ORDINAL_MLP_MODEL_KIND,
     ),
 )
 @pytest.mark.parametrize(
@@ -350,6 +360,8 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
         RANDOM_FOREST_MODEL_KIND,
         MLP_MODEL_KIND,
         DEEP_MLP_MODEL_KIND,
+        FOUR_LAYER_MLP_MODEL_KIND,
+        ORDINAL_MLP_MODEL_KIND,
     )
     page.name.setText("Vergleich")
     for kind in expected_kinds:
@@ -389,6 +401,8 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
                 assert model.estimator.steps[-1][1].hidden_layer_sizes == (16,)
             elif model_kind == DEEP_MLP_MODEL_KIND:
                 assert model.estimator.steps[-1][1].hidden_layer_sizes == (32, 16)
+            elif model_kind == FOUR_LAYER_MLP_MODEL_KIND:
+                assert model.estimator.steps[-1][1].hidden_layer_sizes == (32, 16, 8, 4)
             assert model.metadata["model_approach"] == PHYSICS_INFORMED_FEATURES
             assert model.classes == FLIP_CLASSES
             assert model.metadata["name"].startswith("Vergleich · ")
