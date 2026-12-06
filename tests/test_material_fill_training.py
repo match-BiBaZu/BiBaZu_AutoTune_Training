@@ -15,9 +15,16 @@ from bibazu_autotune.ml.artifacts import (
     FLIP_CLASSES,
     GP_MODEL_KIND,
     RANDOM_FOREST_MODEL_KIND,
+    RESIDUAL_GP_MODEL_KIND,
     load_model,
 )
-from bibazu_autotune.ml.features import FEATURE_VERSION, FILL_VERSION, context_for_candidate
+from bibazu_autotune.ml.features import (
+    FEATURE_VERSION,
+    FILL_VERSION,
+    RESIDUAL_FILL_VERSION,
+    RESIDUAL_VERSION,
+    context_for_candidate,
+)
 from bibazu_autotune.ml.recommendation import RecommendationDialog
 from bibazu_autotune.orientation_animation import rotate
 from bibazu_autotune.trial_context import manual_context
@@ -184,7 +191,8 @@ def test_reconstruct_archived_sources(tmp_path, plan_assets, evidence):
     assert tuple(data.features[0, 12:]) == live.fill_values()
 
 
-def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path):
+@pytest.mark.parametrize("model_kind", [RANDOM_FOREST_MODEL_KIND, RESIDUAL_GP_MODEL_KIND])
+def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, model_kind):
     window, wait, errors = training_window
     plan, _ = plan_assets
     boxes = [campaign(tmp_path, plan, f"Box{i}", size=i + 1)[0] for i in range(3)]
@@ -196,7 +204,7 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path):
     page = window.training
     page.feature_mode.setCurrentIndex(page.feature_mode.findData("paired"))
     page.model_checkboxes[GP_MODEL_KIND].setChecked(False)
-    page.model_checkboxes[RANDOM_FOREST_MODEL_KIND].setChecked(True)
+    page.model_checkboxes[model_kind].setChecked(True)
     page.add_campaigns(paths)
     page.inspect_button.click()
     wait(lambda: page.worker is None)
@@ -213,12 +221,16 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path):
     dialog = RecommendationDialog(live, target.plan.snapshot["mesh_sha256"], "Ecke", window)
     comparisons = []
     try:
-        assert {entry.feature_version for entry in dialog.catalog} == {
-            FEATURE_VERSION,
-            FILL_VERSION,
-        }
+        versions = (
+            {RESIDUAL_VERSION, RESIDUAL_FILL_VERSION}
+            if model_kind == RESIDUAL_GP_MODEL_KIND
+            else {FEATURE_VERSION, FILL_VERSION}
+        )
+        assert {entry.feature_version for entry in dialog.catalog} == versions
         for entry in dialog.catalog:
             model = load_model(entry.path)
+            if model_kind == RESIDUAL_GP_MODEL_KIND:
+                assert GP_MODEL_KIND in model.metadata["validation"]["comparators"]
             comparisons.append(model.metadata["comparison"])
             dialog.select_model(entry)
             dialog.search.click()
@@ -227,7 +239,8 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path):
             assert dialog.grid.rowCount() == 459
             for point in dialog.grid.rows:
                 assert sum(point.probabilities.values()) == pytest.approx(1)
-                expected = ("fill_h1_q0_l1",) if entry.feature_version == FILL_VERSION else ()
+                with_fill = entry.feature_version in (FILL_VERSION, RESIDUAL_FILL_VERSION)
+                expected = ("fill_h1_q0_l1",) if with_fill else ()
                 assert tuple(n for n in point.outside_features if n.startswith("fill_")) == expected
     finally:
         dialog.close()

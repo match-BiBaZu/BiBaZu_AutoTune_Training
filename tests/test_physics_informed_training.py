@@ -20,13 +20,16 @@ from bibazu_autotune.ml.artifacts import (
     PHYSICS_INFORMED_FEATURES,
     PHYSICS_INFORMED_FEATURES_LABEL,
     RANDOM_FOREST_MODEL_KIND,
+    RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_LEARNING_LABEL,
     load_model,
     read_metadata,
     save_model,
 )
-from bibazu_autotune.ml.features import context_from_snapshot
+from bibazu_autotune.ml.features import RESIDUAL_VERSION, context_from_snapshot
 from bibazu_autotune.ml.recommendation import RecommendationDialog
 from bibazu_autotune.ml.search import GridRange, score_grid
+from bibazu_autotune.trial_context import manual_context
 from PyQt6.QtWidgets import QLabel
 from skops.io import dump
 from test_experiments import plan_assets as plan_assets
@@ -55,19 +58,19 @@ from bibazu_autotune_training.training_jobs import run_training_jobs
 
 
 def campaign_for_part(
-    tmp_path, plan, index, metadata=None, *, outcomes=FLIP_CLASSES, pressure=None
+    tmp_path, plan, index, metadata=None, *, outcomes=FLIP_CLASSES, pressure=None, config=None
 ):
     mesh = tmp_path / f"part-{index}.stl"
     mesh.write_text(f"distinct geometry fixture {index}", encoding="utf-8")
     digest = hashlib.sha256(mesh.read_bytes()).hexdigest()
     snapshot = {
         "mesh_sha256": digest,
-        "configuration": asdict(ModelConfiguration()),
+        "configuration": asdict(config or ModelConfiguration()),
         "material": {"mass_kg": 0.025 + index * 0.005},
         "candidate": {
             "mechanics": {"inertia_axis_kg_m2": 1e-5 + index * 1e-6, "delta_h_m": 0.007},
             "impact": {"lever_arm_m": 0.020 + index * 0.001, "area_eff_m2": 1e-5},
-            "turn": {"signed_angle_deg": 90},
+            "turn": {"signed_angle_deg": plan.classification.target_angle_deg},
         },
     }
     plan = replace(
@@ -428,6 +431,102 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
         assert {
             part: metrics["trials"] for part, metrics in validation["by_part"].items()
         } == trials_by_part
+    assert not errors
+
+
+def test_residual_training_compares_both_angles_on_shared_trials(
+    training_window, plan_assets, tmp_path
+):
+    window, wait, errors = training_window
+    plan, _ = plan_assets
+    turned = replace(
+        plan,
+        context=manual_context(
+            "part",
+            plan.snapshot["mesh_sha256"],
+            [0, 0, 0, 1],
+            [0, 1, 0, 0],
+            rotation_axis="y",
+            signed_angle_deg=180,
+        ),
+        classification=replace(plan.classification, target_angle_deg=180),
+    )
+    legacy = campaign_for_part(tmp_path, plan, 0)
+    manifest_path = legacy.directory / "campaign.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    config = manifest["plan"]["snapshot"]["configuration"]
+    config.pop("pressure_scale_a")
+    config.pop("pressure_scale_b_pa")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    scaled = campaign_for_part(
+        tmp_path, turned, 2, config=ModelConfiguration(pressure_scale_a=2, pressure_scale_b_pa=1234)
+    )
+    sources = [
+        legacy,
+        campaign_for_part(tmp_path, plan, 1),
+        scaled,
+        campaign_for_part(tmp_path, turned, 3),
+    ]
+    overflow = campaign_for_part(
+        tmp_path, plan, 4, config=ModelConfiguration(pressure_scale_a=1e308)
+    )
+    page = window.training
+    assert RESIDUAL_LEARNING_LABEL in {label.text() for label in page.findChildren(QLabel)}
+    page.model_checkboxes[RESIDUAL_GP_MODEL_KIND].setChecked(True)
+    page.add_campaigns([source.directory for source in [*sources, overflow]])
+    page.inspect_button.click()
+    wait(lambda: page.worker is None)
+    assert page.dataset.feature_version == RESIDUAL_VERSION
+    assert len(page.dataset.trial_ids) == 12
+    assert overflow.campaign_id not in page.dataset.campaigns
+    assert "Skalierter SPS-Druck" in page.report.toPlainText()
+    assert page.dataset.scaling_defaults == ((legacy.campaign_id, ("a", "b_pa")),)
+    assert "Standardwerte der SPS-Druckskalierung" in page.report.toPlainText()
+    rows = page.dataset.features[6:9]
+    np.testing.assert_allclose(rows[:, -1], rows[:, 2] * 2 + 12.34)
+    page.train_button.click()
+    wait(lambda: page.worker is None, timeout=60)
+    report = page.report.toPlainText()
+    assert "90° · 6 Versuche · 2 Werkstücke" in report
+    assert "180° · 6 Versuche · 2 Werkstücke" in report
+    assert report.count("Residual-GP gegenüber m = 0") == 2
+    assert report.count("Bestehender OvR-GP · Brier flipped") == 2
+
+    context = context_from_snapshot(
+        scaled.plan.snapshot, scaled.plan.parameters, scaled.plan.array_index
+    )
+    dialog = RecommendationDialog(context, scaled.plan.snapshot["mesh_sha256"], "Bauteil", window)
+    try:
+        models = {
+            model.metadata["model_kind"]: model
+            for model in (load_model(entry.path) for entry in dialog.catalog)
+        }
+        gp, residual = models[GP_MODEL_KIND], models[RESIDUAL_GP_MODEL_KIND]
+        assert gp.metadata["comparison"] == residual.metadata["comparison"]
+        comparison = residual.metadata["comparison"]
+        assert len(comparison["test_parts_by_fold"]) == 4
+        assert comparison["trial_ids"] == [list(key) for key in page.dataset.trial_ids]
+        for variant in (
+            gp.metadata["validation"],
+            residual.metadata["validation"],
+            residual.metadata["validation"]["comparators"]["zero_mean_probit"],
+        ):
+            for angle in ("90", "180"):
+                result = variant["by_angle"][angle]
+                assert result["status"] == "validated"
+                assert result["trials"] == 6 and result["parts"] == 2
+                assert np.asarray(result["confusion_matrix"]).sum() == 6
+        entry = next(entry for entry in dialog.catalog if entry.feature_version == RESIDUAL_VERSION)
+        dialog.select_model(entry)
+        assert RESIDUAL_LEARNING_LABEL in dialog.model_summary.toolTip()
+        dialog.search.click()
+        wait(lambda: dialog.worker is None)
+        point = dialog.grid.rows[0]
+        gauge = context.analytical_gauge(point.pulse_duration_ms)
+        assert point.reference_sps_mbar == pytest.approx(gauge * 2 + 12.34)
+        assert set(point.probabilities) == set(FLIP_CLASSES)
+    finally:
+        dialog.close()
     assert not errors
 
 

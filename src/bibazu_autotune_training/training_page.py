@@ -7,10 +7,17 @@ from bibazu_autotune.ml.artifacts import (
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
     PHYSICS_INFORMED_FEATURES_LABEL,
+    RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_LEARNING_LABEL,
     model_directory,
     read_metadata,
 )
-from bibazu_autotune.ml.features import FEATURE_VERSION, FILL_VERSION
+from bibazu_autotune.ml.features import (
+    BASE_VERSION_BY_RESIDUAL,
+    FEATURE_VERSION,
+    FILL_VERSION,
+    RESIDUAL_VERSION_BY_BASE,
+)
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -83,6 +90,9 @@ class TrainingPage(QWidget):
             model_options.addWidget(choice, row, column)
         model_options.setColumnStretch(3, 1)
         form.addRow(PHYSICS_INFORMED_FEATURES_LABEL, model_options)
+        residual_model = QCheckBox(FLIP_MODEL_LABELS[RESIDUAL_GP_MODEL_KIND])
+        self.model_checkboxes[RESIDUAL_GP_MODEL_KIND] = residual_model
+        form.addRow(RESIDUAL_LEARNING_LABEL, residual_model)
         form.addRow("Speicherordner", QLabel(str(model_directory())))
         layout.addLayout(form)
         buttons = QHBoxLayout()
@@ -113,6 +123,7 @@ class TrainingPage(QWidget):
         layout.addWidget(self.report, 2)
         self.name.textChanged.connect(self.update_controls)
         self.feature_mode.currentIndexChanged.connect(self.invalidate)
+        residual_model.toggled.connect(self.invalidate)
         self.invalidate()
 
     def running(self):
@@ -235,6 +246,8 @@ class TrainingPage(QWidget):
         self.status.setText("Lese Kampagnen und berechne Merkmale …")
         mode = self.feature_mode.currentData()
         version = FILL_VERSION if mode == "paired" else mode
+        if RESIDUAL_GP_MODEL_KIND in self.selected_model_kinds():
+            version = RESIDUAL_VERSION_BY_BASE[version]
         self.start_worker(lambda _progress: read_campaigns(paths, version), self.show_dataset)
 
     def show_dataset(self, data):
@@ -257,6 +270,11 @@ class TrainingPage(QWidget):
             lines.extend(
                 f"{campaign} / {trial} · {reason}"
                 for campaign, trial, reason in data.geometry_exclusions
+            )
+        if data.scaling_defaults:
+            lines.extend(("", "Standardwerte der SPS-Druckskalierung aus AutoTune"))
+            lines.extend(
+                f"{campaign} · {', '.join(missing)}" for campaign, missing in data.scaling_defaults
             )
         self.report.setPlainText("\n".join(lines))
         self.update_training_selection()
@@ -288,6 +306,7 @@ class TrainingPage(QWidget):
         reports = [self.report.toPlainText()]
         paired = self.feature_mode.currentData() == "paired"
         comparisons = {}
+        by_feature = {}
         for result in results:
             label = FLIP_MODEL_LABELS[result.model_kind]
             if paired:
@@ -299,10 +318,12 @@ class TrainingPage(QWidget):
                 try:
                     metadata = read_metadata(result.path)
                     status, lines = self.model_report(metadata)
+                    version = BASE_VERSION_BY_RESIDUAL.get(
+                        result.feature_version, result.feature_version
+                    )
+                    by_feature.setdefault(version, {})[result.model_kind] = metadata
                     if paired:
-                        comparisons.setdefault(result.model_kind, {})[result.feature_version] = (
-                            metadata
-                        )
+                        comparisons.setdefault(result.model_kind, {})[version] = metadata
                 except (OSError, ValueError, KeyError) as exc:
                     status, lines = "Modell gespeichert", [f"Prüfbericht nicht lesbar: {exc}"]
                 reports.append("\n".join([label, str(result.path), *lines]))
@@ -311,8 +332,47 @@ class TrainingPage(QWidget):
             reports.extend(
                 self.comparison_report(kind, models) for kind, models in comparisons.items()
             )
+        reports.extend(
+            self.residual_comparison_report(version, models)
+            for version, models in by_feature.items()
+            if RESIDUAL_GP_MODEL_KIND in models
+        )
         self.status.setText("\n".join(statuses))
         self.report.setPlainText("\n\n".join(reports))
+
+    def residual_comparison_report(self, version, models):
+        residual = models[RESIDUAL_GP_MODEL_KIND]["validation"]
+        comparators = residual["comparators"]
+        gp = models.get(GP_MODEL_KIND, {}).get("validation", comparators.get(GP_MODEL_KIND, {}))
+        zero_mean = comparators["zero_mean_probit"]
+        lines = [f"Vergleich auf zurückgehaltenen Werkstücken · {version}"]
+        for angle in ("90", "180"):
+            result = residual["by_angle"][angle]
+            uncorrected = zero_mean["by_angle"][angle]
+            lines.append(f"{angle}° · {result['trials']} Versuche · {result['parts']} Werkstücke")
+            for label, score in (
+                ("Residual-GP", result),
+                ("Probit-GP mit m = 0", uncorrected),
+                ("Bestehender OvR-GP", gp.get("by_angle", {}).get(angle, {})),
+            ):
+                if score.get("status") != "validated":
+                    lines.append(f"{label} · ungeprüft")
+                    continue
+                lines.append(
+                    f"{label} · Brier flipped {score['brier_flipped']:.4f} · "
+                    f"Log Loss {score['log_loss']:.4f} · Konfusionsmatrix "
+                    f"{score['confusion_matrix']}"
+                )
+            if result["status"] == uncorrected["status"] == "validated":
+                brier_delta = result["brier_flipped"] - uncorrected["brier_flipped"]
+                loss_delta = result["log_loss"] - uncorrected["log_loss"]
+                advantage = brier_delta < 0 and loss_delta <= 0
+                conclusion = "Vorteil gemessen" if advantage else "Vorteil nicht nachgewiesen"
+                lines.append(
+                    f"Residual-GP gegenüber m = 0 · Δ Brier {brier_delta:+.4f} · "
+                    f"Δ Log Loss {loss_delta:+.4f} · {conclusion}"
+                )
+        return "\n".join(lines)
 
     def comparison_report(self, kind, models):
         first = next(iter(models.values()))

@@ -1,4 +1,4 @@
-"""Build a flip dataset with physics-informed features from reviewed campaigns."""
+"""Build a flip dataset from reviewed campaigns."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -8,6 +8,7 @@ import numpy as np
 import yaml
 from bibazu_autotune.ml.artifacts import FLIP_CLASSES
 from bibazu_autotune.ml.features import (
+    BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
     FILL_VERSION,
     context_from_snapshot,
@@ -30,6 +31,7 @@ class TrainingData:
     feature_version: str = FEATURE_VERSION
     trial_ids: tuple[tuple[str, str], ...] = ()
     geometry_exclusions: tuple[tuple[str, str, str], ...] = ()
+    scaling_defaults: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     @property
     def counts(self):
@@ -65,8 +67,10 @@ def trial_label(record, annotation):
 
 def read_campaigns(paths, feature_version=FEATURE_VERSION):
     width = len(feature_list(feature_version))
+    residual = feature_version in BASE_VERSION_BY_RESIDUAL
+    with_fills = BASE_VERSION_BY_RESIDUAL.get(feature_version, feature_version) == FILL_VERSION
     rows, labels, groups = [], [], []
-    trial_ids, geometry_exclusions = [], []
+    trial_ids, geometry_exclusions, scaling_defaults = [], [], []
     seen, used = set(), []
     exclusions = Counter()
     by_part = {}
@@ -99,7 +103,7 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
                 part = hashes.pop()
         if not isinstance(part, str) or not part:
             exclusions["STL-Kennung fehlt"] += len(trials)
-            if feature_version == FILL_VERSION:
+            if with_fills:
                 geometry_exclusions.extend(
                     (store.campaign_id, record["trial_id"], "STL-Kennung fehlt")
                     for record in trials
@@ -131,13 +135,15 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
                         array_index,
                         target_angle_deg=store.plan.classification.target_angle_deg,
                     )
-                    references[duration] = context, context.analytical_gauge(duration)
-                context, analytical = references[duration]
+                    analytical = context.analytical_gauge(duration)
+                    reference = (context.reference_sps_mbar(analytical),) if residual else ()
+                    references[duration] = context, analytical, reference
+                context, analytical, reference = references[duration]
                 row = context.row(array["pressure_mbar"], duration, analytical)
             except (ValueError, TypeError, OverflowError, KeyError, IndexError) as exc:
                 exclusions[f"Merkmale unvollständig: {exc}"] += 1
                 continue
-            if feature_version == FILL_VERSION:
+            if with_fills:
                 if fills is None and geometry_error is None:
                     try:
                         fills = campaign_fills(store, context.configuration)
@@ -157,13 +163,21 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
                     )
                     continue
                 row += fills
-            rows.append(row)
+            rows.append(row + reference)
             trial_ids.append((store.campaign_id, record["trial_id"]))
             labels.append(label)
             groups.append(part)
             by_part.setdefault(part, {"name": part_name, "counts": Counter()})["counts"][label] += 1
         if len(rows) > used_before:
             used.append(store.campaign_id)
+            if residual:
+                missing = tuple(
+                    key.removeprefix("pressure_scale_")
+                    for key in ("pressure_scale_a", "pressure_scale_b_pa")
+                    if key not in snapshot["configuration"]
+                )
+                if missing:
+                    scaling_defaults.append((store.campaign_id, missing))
     return TrainingData(
         np.asarray(rows, dtype=float).reshape(-1, width),
         tuple(labels),
@@ -174,4 +188,5 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
         feature_version,
         tuple(trial_ids),
         tuple(geometry_exclusions),
+        tuple(scaling_defaults),
     )

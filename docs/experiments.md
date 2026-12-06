@@ -558,9 +558,22 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    höchstens 2.500 verwendbare Versuche pro Lauf möglich. Größere Datensätze erhöhen
    die Trainingsdauer und den Speicherbedarf der Gaußprozess-Modelle.
    Nach Änderungen in der Datenprüfung die Daten erneut einlesen.
+   Für den **Residual-Gaußprozess (OvR)** unter **Residual Learning** die
+   Modellauswahl vor dem Einlesen setzen. Das Modell ergänzt den SPS-Referenzdruck
+   der ersten Kippkante, berechnet mit den Druckskalierungskoeffizienten der
+   Kampagne. Bei älteren Archiven nennt der Bericht verwendete Standardwerte.
+   Am Referenzdruck startet das Dreiklassenmodell bei 50 % `not_flipped`,
+   49 % `flipped` und 1 % `overflipped`. Die gelabelten Einzelversuche korrigieren
+   diese Ausgangswerte für die vollständige Zieldrehung. Das Trainingslimit
+   beträgt 2.500 Versuche.
 4. In AutoTune das Werkstück und seine Posen wählen und direkt **ML-Empfehlung …**
    öffnen. Im Dialog Aufbau und Bandgeschwindigkeit wählen, das Modell auswählen
    und das gewünschte Raster bewerten.
+
+Der Residual-Vergleich nutzt je Merkmalsatz dieselben Versuche und zurückgehaltenen
+Werkstücke für den Residual-GP, den bestehenden OvR-GP und den Probit-GP mit
+Mittelwert null. Der Bericht weist Brier-Score für `flipped`, Log Loss und
+Konfusionsmatrix getrennt für 90° und 180° aus.
 
 Alle Klassifikatoren unterstützen beide Merkmalsätze. Zu den zwölf Eingaben von `physics-v1`
 gehören die SPS-Sollwerte und der analytische Überdruck für die jeweilige Impulsdauer.

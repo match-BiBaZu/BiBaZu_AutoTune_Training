@@ -1,13 +1,25 @@
-"""Validate, fit, and export flip classifiers with physics-informed features."""
+"""Validate, fit, and export flip classifiers."""
 
 import numpy as np
-from bibazu_autotune.ml.artifacts import FLIP_MODEL_LABELS, GP_MODEL_KIND, save_model
+from bibazu_autotune.ml.artifacts import (
+    FLIP_MODEL_LABELS,
+    GP_MODEL_KIND,
+    RESIDUAL_GP_MODEL_KIND,
+    save_model,
+)
+from bibazu_autotune.ml.features import BASE_VERSION_BY_RESIDUAL, TARGET_ANGLE_COLUMN
 
-from . import CLASSIFIERS
+from ..residual_learning import create_residual_gp
+from ..training_registry import CLASSIFIERS
 
 
 def validate_training_data(dataset, model_kinds):
     dataset.validate()
+    if (
+        RESIDUAL_GP_MODEL_KIND in model_kinds
+        and dataset.feature_version not in BASE_VERSION_BY_RESIDUAL
+    ):
+        raise ValueError("Für den Residual-GP die Kampagnen mit SPS-Referenzdruck einlesen.")
     for model_kind in model_kinds:
         spec = CLASSIFIERS.get(model_kind)
         if spec is None:
@@ -32,13 +44,27 @@ def validation_folds(features, labels, groups):
     return folds
 
 
-def validate_on_parts(features, labels, groups, progress, *, create_model, folds=None):
+def validate_on_parts(features, labels, groups, progress, *, create_model, folds=None, angles=None):
     from sklearn.metrics import confusion_matrix, log_loss
 
     if folds is None:
         folds = validation_folds(features, labels, groups)
+    parts = np.asarray(groups)
+    angle_masks = (
+        {str(angle): np.isclose(angles, angle, rtol=0, atol=1e-6) for angle in (90, 180)}
+        if angles is not None
+        else {}
+    )
+    by_angle = {
+        angle: {
+            "status": "unvalidated",
+            "trials": int(mask.sum()),
+            "parts": len(set(parts[mask])),
+        }
+        for angle, mask in angle_masks.items()
+    }
     if not folds:
-        return {"status": "unvalidated", "folds": 0}
+        return {"status": "unvalidated", "folds": 0, "by_angle": by_angle}
 
     ordered = sorted(set(labels))
     flipped_index = ordered.index("flipped")
@@ -61,7 +87,9 @@ def validate_on_parts(features, labels, groups, progress, *, create_model, folds
             ).tolist(),
         }
 
-    parts = np.asarray(groups)
+    for angle, mask in angle_masks.items():
+        if mask.any():
+            by_angle[angle].update(metrics(labels[mask], predictions[mask]), status="validated")
     by_part = {
         part: metrics(labels[parts == part], predictions[parts == part])
         for part in sorted(set(parts))
@@ -72,6 +100,7 @@ def validate_on_parts(features, labels, groups, progress, *, create_model, folds
         "class_order": ordered,
         **metrics(labels, predictions),
         "by_part": by_part,
+        "by_angle": by_angle,
     }
 
 
@@ -84,17 +113,57 @@ def train_and_save(
     model_kind=GP_MODEL_KIND,
     folds=None,
     comparison=None,
+    include_gp_reference=True,
 ):
     from threadpoolctl import threadpool_limits
 
     validate_training_data(dataset, (model_kind,))
     create_model = CLASSIFIERS[model_kind].create
     features, labels = dataset.features, np.asarray(dataset.labels)
+    feature_version = dataset.feature_version
+    residual = model_kind == RESIDUAL_GP_MODEL_KIND
+    if not residual and feature_version in BASE_VERSION_BY_RESIDUAL:
+        features = features[:, :-1]
+        feature_version = BASE_VERSION_BY_RESIDUAL[feature_version]
+    if folds is None:
+        folds = validation_folds(features, labels, dataset.groups)
+    angles = features[:, TARGET_ANGLE_COLUMN]
     estimator = create_model()
     with threadpool_limits(limits=1):
         validation = validate_on_parts(
-            features, labels, dataset.groups, progress, create_model=create_model, folds=folds
+            features,
+            labels,
+            dataset.groups,
+            progress,
+            create_model=create_model,
+            folds=folds,
+            angles=angles,
         )
+        if residual:
+            progress("Vergleich mit Probit-Gaußprozess mit m = 0 …")
+            comparators = {
+                "zero_mean_probit": validate_on_parts(
+                    features,
+                    labels,
+                    dataset.groups,
+                    progress,
+                    create_model=lambda: create_residual_gp(use_physics_prior=False),
+                    folds=folds,
+                    angles=angles,
+                )
+            }
+            if include_gp_reference:
+                progress("Vergleich mit bestehendem OvR-Gaußprozess …")
+                comparators[GP_MODEL_KIND] = validate_on_parts(
+                    features[:, :-1],
+                    labels,
+                    dataset.groups,
+                    progress,
+                    create_model=CLASSIFIERS[GP_MODEL_KIND].create,
+                    folds=folds,
+                    angles=angles,
+                )
+            validation["comparators"] = comparators
         progress(f"Trainiere {FLIP_MODEL_LABELS[model_kind]} auf allen ausgewählten Versuchen …")
         estimator.fit(features, labels)
     progress("Modell wird gespeichert …")
@@ -110,6 +179,7 @@ def train_and_save(
                 [features.min(axis=0), features.max(axis=0)]
             ).tolist(),
             "validation": validation,
+            **({"scaling_defaults": dataset.scaling_defaults} if residual else {}),
             **({"comparison": comparison} if comparison is not None else {}),
             **(
                 {"geometry_exclusions": dataset.geometry_exclusions}
@@ -119,5 +189,5 @@ def train_and_save(
         },
         directory,
         model_kind=model_kind,
-        feature_version=dataset.feature_version,
+        feature_version=feature_version,
     )
