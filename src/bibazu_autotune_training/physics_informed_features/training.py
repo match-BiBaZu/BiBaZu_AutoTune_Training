@@ -7,7 +7,7 @@ from bibazu_autotune.ml.artifacts import (
     RESIDUAL_GP_MODEL_KIND,
     save_model,
 )
-from bibazu_autotune.ml.features import BASE_VERSION_BY_RESIDUAL, TARGET_ANGLE_COLUMN
+from bibazu_autotune.ml.features import BASE_VERSION_BY_RESIDUAL, target_angle_column
 
 from ..residual_learning import create_residual_gp
 from ..training_registry import CLASSIFIERS
@@ -127,7 +127,7 @@ def train_and_save(
         feature_version = BASE_VERSION_BY_RESIDUAL[feature_version]
     if folds is None:
         folds = validation_folds(features, labels, dataset.groups)
-    angles = features[:, TARGET_ANGLE_COLUMN]
+    angles = features[:, target_angle_column(feature_version)]
     estimator = create_model()
     with threadpool_limits(limits=1):
         validation = validate_on_parts(

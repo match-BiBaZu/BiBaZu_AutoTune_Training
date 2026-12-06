@@ -11,6 +11,7 @@ from bibazu_autotune.ml.features import (
     BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
     FILL_VERSION,
+    NO_ANALYTICAL_PRESSURE_VERSION,
     context_from_snapshot,
     feature_list,
 )
@@ -67,6 +68,7 @@ def trial_label(record, annotation):
 
 def read_campaigns(paths, feature_version=FEATURE_VERSION):
     width = len(feature_list(feature_version))
+    with_pressure = feature_version != NO_ANALYTICAL_PRESSURE_VERSION
     residual = feature_version in BASE_VERSION_BY_RESIDUAL
     with_fills = BASE_VERSION_BY_RESIDUAL.get(feature_version, feature_version) == FILL_VERSION
     rows, labels, groups = [], [], []
@@ -134,12 +136,16 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
                         requested,
                         array_index,
                         target_angle_deg=store.plan.classification.target_angle_deg,
+                        feature_version=feature_version,
                     )
-                    analytical = context.analytical_gauge(duration)
+                    analytical = context.analytical_gauge(duration) if with_pressure else None
                     reference = (context.reference_sps_mbar(analytical),) if residual else ()
                     references[duration] = context, analytical, reference
                 context, analytical, reference = references[duration]
-                row = context.row(array["pressure_mbar"], duration, analytical)
+                if with_pressure:
+                    row = context.row(array["pressure_mbar"], duration, analytical)
+                else:
+                    row = context.row_without_analytical_pressure(array["pressure_mbar"], duration)
             except (ValueError, TypeError, OverflowError, KeyError, IndexError) as exc:
                 exclusions[f"Merkmale unvollständig: {exc}"] += 1
                 continue

@@ -16,9 +16,10 @@ from bibazu_autotune.ml.features import (
     BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
     FILL_VERSION,
+    NO_ANALYTICAL_PRESSURE_VERSION,
     RESIDUAL_VERSION_BY_BASE,
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QSignalBlocker, Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -74,6 +75,9 @@ class TrainingPage(QWidget):
         form.addRow("Modellname", self.name)
         self.feature_mode = QComboBox()
         self.feature_mode.addItem("Physik · 12 Merkmale", FEATURE_VERSION)
+        self.feature_mode.addItem(
+            "Ohne analytischen Druck · 11 Merkmale", NO_ANALYTICAL_PRESSURE_VERSION
+        )
         self.feature_mode.addItem("Physik und STL-Füllgrade · 20 Merkmale", FILL_VERSION)
         self.feature_mode.addItem(
             "Gepaarter Vergleich · gleiche Versuche und Testwerkstücke", "paired"
@@ -177,6 +181,11 @@ class TrainingPage(QWidget):
 
     def update_controls(self):
         busy = self.worker is not None
+        residual = self.model_checkboxes[RESIDUAL_GP_MODEL_KIND]
+        supports_residual = self.feature_mode.currentData() != NO_ANALYTICAL_PRESSURE_VERSION
+        if not supports_residual and residual.isChecked():
+            with QSignalBlocker(residual):
+                residual.setChecked(False)
         for widget in (
             self.add,
             self.add_current,
@@ -186,7 +195,7 @@ class TrainingPage(QWidget):
             self.feature_mode,
             *self.model_checkboxes.values(),
         ):
-            widget.setEnabled(not busy)
+            widget.setEnabled(not busy and (widget is not residual or supports_residual))
         self.inspect_button.setEnabled(not busy and self.campaigns.count() > 0)
         self.train_button.setEnabled(
             not busy and bool(self.name.text().strip()) and not self.training_selection_error()

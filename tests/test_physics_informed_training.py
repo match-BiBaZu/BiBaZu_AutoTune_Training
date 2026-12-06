@@ -26,7 +26,13 @@ from bibazu_autotune.ml.artifacts import (
     read_metadata,
     save_model,
 )
-from bibazu_autotune.ml.features import RESIDUAL_VERSION, context_from_snapshot
+from bibazu_autotune.ml.features import (
+    NO_ANALYTICAL_PRESSURE_VERSION,
+    RESIDUAL_VERSION,
+    FeatureContext,
+    context_from_snapshot,
+)
+from bibazu_autotune.ml.grid_heatmap import point_summary
 from bibazu_autotune.ml.recommendation import RecommendationDialog
 from bibazu_autotune.ml.search import GridRange, score_grid
 from bibazu_autotune.trial_context import manual_context
@@ -342,6 +348,73 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
         assert dialog.grid.data(dialog.grid.index(0, column)) == "—"
         dialog.duration[1].setValue(110)
         assert dialog.grid.rowCount() == 0
+    finally:
+        if dialog.worker is not None:
+            wait(lambda: dialog.worker is None)
+        dialog.close()
+    assert not errors
+
+
+def test_training_without_analytical_pressure(training_window, plan_assets, tmp_path, monkeypatch):
+    window, wait, errors = training_window
+    plan, _ = plan_assets
+    sources = [campaign_for_part(tmp_path, plan, index) for index in range(2)]
+    paths = [source.directory for source in sources]
+    physics = read_campaigns(paths)
+    manifest_path = paths[0] / "campaign.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    snapshot = manifest["plan"]["snapshot"]
+    del snapshot["configuration"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    def unexpected_pressure_calculation(*_args):
+        raise AssertionError("Der Merkmalsatz darf keinen analytischen Druck berechnen.")
+
+    monkeypatch.setattr(FeatureContext, "analytical_gauge", unexpected_pressure_calculation)
+    page = window.training
+    residual = page.model_checkboxes[RESIDUAL_GP_MODEL_KIND]
+    residual.setChecked(True)
+    page.feature_mode.setCurrentIndex(page.feature_mode.findData(NO_ANALYTICAL_PRESSURE_VERSION))
+    assert not residual.isEnabled() and not residual.isChecked()
+    page.add_campaigns(paths)
+    page.inspect_button.click()
+    wait(lambda: page.worker is None)
+    data = page.dataset
+    assert data.feature_version == NO_ANALYTICAL_PRESSURE_VERSION
+    assert data.trial_ids == physics.trial_ids
+    assert data.labels == physics.labels
+    assert data.groups == physics.groups
+    np.testing.assert_array_equal(data.features, np.delete(physics.features, 2, axis=1))
+    assert page.train_button.isEnabled()
+    page.train_button.click()
+    wait(lambda: page.worker is None)
+    assert "Modell gespeichert" in page.status.text()
+
+    source = sources[0]
+    context = context_from_snapshot(
+        snapshot,
+        source.plan.parameters,
+        source.plan.array_index,
+        feature_version=data.feature_version,
+    )
+    dialog = RecommendationDialog(context, source.plan.snapshot["mesh_sha256"], "Teil", window)
+    try:
+        model = load_model(dialog.selected_model.path)
+        assert model.feature_version == data.feature_version
+        assert model.metadata["validation"]["by_angle"]["90"]["trials"] == len(data.labels)
+        assert "analytical_gauge_mbar" not in {f["name"] for f in model.metadata["features"]}
+        dialog.pressure[0].setValue(1000)
+        dialog.pressure[1].setValue(1000)
+        dialog.duration[0].setValue(100)
+        dialog.duration[1].setValue(100)
+        dialog.search.click()
+        wait(lambda: dialog.worker is None)
+        assert dialog.grid.rowCount() == 1
+        assert "Vorschlag" in dialog.status.text()
+        point = dialog.grid.rows[0]
+        assert point.analytical_mbar is None
+        assert "Analytisch" not in point_summary(point)
+        assert dialog.grid.data(dialog.grid.index(0, 3)) == "—"
     finally:
         if dialog.worker is not None:
             wait(lambda: dialog.worker is None)
