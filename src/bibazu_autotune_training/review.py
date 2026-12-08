@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import replace
+from operator import itemgetter
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
@@ -36,6 +37,7 @@ from PyQt6.QtWidgets import (
 from .angular_velocity import MAX_FIELD, MEAN_FIELD
 from .classification import evaluate
 from .dataset import DatasetReader
+from .grid_overview import GridOverviewDialog
 from .manual_angle_editor import ManualAngleEditor
 from .models import AUTOMATIC_REVIEW_REASON, LABELS, current_review_reason
 from .review_angles import interval_evaluation, suggested_interval
@@ -260,9 +262,11 @@ class ReviewPage(QWidget):
         super().__init__()
         self.store = None
         self.records = []
+        self.filtered_records = []
         self.frames = []
         self.frame_directory = None
         self.video_frames = None
+        self.grid_overview_dialog = None
         root = QVBoxLayout(self)
         actions = QHBoxLayout()
         for title, callback in (
@@ -324,6 +328,28 @@ class ReviewPage(QWidget):
         self.pending_summary.setToolTip("Anzahl im Filter „Zu prüfen“ für die gesamte Kampagne.")
         summary.addWidget(self.pending_summary)
         root.addLayout(summary)
+        sort_controls = QHBoxLayout()
+        self.sort_by = QComboBox()
+        self.sort_by.addItem("Aufnahmereihenfolge")
+        pressure = "input_pressure_mbar"
+        duration = "input_pulse_duration_ms"
+        self.sort_by.addItem("Druck, dann Impulsdauer", (pressure, duration))
+        self.sort_by.addItem("Impulsdauer, dann Druck", (duration, pressure))
+        sort_label = QLabel("Sortieren nach")
+        sort_label.setBuddy(self.sort_by)
+        self.sort_direction = QPushButton("↑ Aufsteigend")
+        self.sort_direction.setCheckable(True)
+        self.sort_by.currentIndexChanged.connect(self.sort_trials)
+        self.sort_direction.toggled.connect(self.sort_trials)
+        sort_controls.addWidget(sort_label)
+        sort_controls.addWidget(self.sort_by)
+        sort_controls.addWidget(self.sort_direction)
+        sort_controls.addStretch()
+        self.grid_overview_button = QPushButton("Rasterübersicht …")
+        self.grid_overview_button.setEnabled(False)
+        self.grid_overview_button.clicked.connect(self.open_grid_overview)
+        sort_controls.addWidget(self.grid_overview_button)
+        root.addLayout(sort_controls)
         self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
             [
@@ -389,6 +415,7 @@ class ReviewPage(QWidget):
     def load(self, path):
         try:
             self.store = CampaignStore(path)
+            self.grid_overview_button.setEnabled(True)
             self.export_shape_features.setChecked(self.store.plan.measure_shape_features)
             self.export_shape_features.setEnabled(True)
             self.path_label.setText(str(self.store.directory))
@@ -396,12 +423,32 @@ class ReviewPage(QWidget):
         except (OSError, ValueError, KeyError) as exc:
             QMessageBox.warning(self, "Datenprüfung", str(exc))
 
+    def open_grid_overview(self):
+        if self.store is None:
+            return
+        dialog = self.grid_overview_dialog
+        try:
+            if dialog is None or not dialog.isVisible():
+                rows = DatasetReader([self.store]).rows(include_excluded=True)
+                if dialog is None:
+                    dialog = GridOverviewDialog(self.store, rows, self)
+                    self.grid_overview_dialog = dialog
+                else:
+                    dialog.update_grid(self.store, rows)
+        except (OSError, ValueError, KeyError) as exc:
+            QMessageBox.warning(self, "Rasterübersicht", str(exc))
+            return
+        if dialog.isMinimized():
+            dialog.showNormal()
+        else:
+            dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
     def refresh(self, *_):
         if self.store is None:
             return
         try:
-            selected = self.selected()
-            selected_id = selected["trial_id"] if selected else None
             rows = list(DatasetReader([self.store]).rows(include_excluded=True))
             self.pending_summary.setText(f"Noch zu prüfen · {sum(map(self.needs_review, rows))}")
             self.reanalysis_button.setEnabled(bool(rows))
@@ -409,7 +456,7 @@ class ReviewPage(QWidget):
                 any(self.automatic_candidate(row) for row in rows)
             )
             wanted = self.filter.currentText()
-            self.records = [
+            self.filtered_records = [
                 row
                 for row in rows
                 if wanted == "Alle Versuche"
@@ -420,7 +467,34 @@ class ReviewPage(QWidget):
                 or (wanted == "Abweichung zur Automatik" and row["automatic_review_conflict"])
                 or (wanted == "Ausgeschlossen" and row["excluded"])
             ]
-            self.table.blockSignals(True)
+            self.show_trials()
+            if self.grid_overview_dialog is not None and self.grid_overview_dialog.isVisible():
+                self.grid_overview_dialog.update_grid(self.store, rows)
+        except (OSError, ValueError, KeyError) as exc:
+            self.pending_summary.clear()
+            QMessageBox.warning(self, "Datenprüfung", str(exc))
+
+    def sort_trials(self, *_):
+        self.sort_direction.setText(
+            "↓ Absteigend" if self.sort_direction.isChecked() else "↑ Aufsteigend"
+        )
+        if self.store is not None:
+            self.show_trials(reload_selection=False)
+
+    def show_trials(self, *, reload_selection=True):
+        selected = self.selected()
+        selected_id = selected["trial_id"] if selected else None
+        fields = self.sort_by.currentData()
+        descending = self.sort_direction.isChecked()
+        if fields:
+            self.records = sorted(
+                self.filtered_records, key=itemgetter(*fields), reverse=descending
+            )
+        else:
+            self.records = self.filtered_records[::-1] if descending else self.filtered_records
+
+        was_blocked = self.table.blockSignals(True)
+        try:
             self.table.setRowCount(len(self.records))
             for index, row in enumerate(self.records):
                 replaces = row["replaces_trial_id"]
@@ -503,16 +577,15 @@ class ReviewPage(QWidget):
                     )
                     buttons.addWidget(action, button_row, button_column)
                 self.table.setCellWidget(index, 8, actions)
-            self.table.blockSignals(False)
             if self.records:
                 index = next(
                     (i for i, row in enumerate(self.records) if row["trial_id"] == selected_id), 0
                 )
                 self.table.selectRow(index)
+        finally:
+            self.table.blockSignals(was_blocked)
+        if reload_selection or selected_id is None:
             self.select()
-        except (OSError, ValueError, KeyError) as exc:
-            self.pending_summary.clear()
-            QMessageBox.warning(self, "Datenprüfung", str(exc))
 
     def selected(self):
         index = self.table.currentRow()
@@ -524,6 +597,10 @@ class ReviewPage(QWidget):
         self.manual_angle_editor.hide()
         self.clear_angles_button.setEnabled(False)
         if self.store is None:
+            self.filtered_records = []
+            self.grid_overview_button.setEnabled(False)
+            if self.grid_overview_dialog is not None:
+                self.grid_overview_dialog.close()
             self.pending_summary.clear()
             self.confirm_automatic_button.setEnabled(False)
             self.reanalysis_button.setEnabled(False)

@@ -9,8 +9,8 @@ from test_experiments import plan_assets as plan_assets
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from bibazu_autotune.engine import atomic_json
-from PyQt6.QtCore import QEvent
-from PyQt6.QtWidgets import QMessageBox, QPushButton
+from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 from bibazu_autotune_training.models import BAD_REVIEW_REASON, GOOD_REVIEW_REASON
 from bibazu_autotune_training.review import ReviewPage
@@ -53,6 +53,87 @@ def review_case(tmp_path, plan_assets, monkeypatch, qt_application):
     page.close()
     page.deleteLater()
     qt_application.sendPostedEvents(page, QEvent.Type.DeferredDelete)
+
+
+def test_review_sort_keeps_numeric_order_selection_and_row_actions(review_case):
+    page, store, records, errors, _ = review_case
+    combinations = [(2500, 100), (2500, 25), (1000, 100), (500, 50), (2500, 25)]
+    for record, (pressure, duration) in zip(records, combinations, strict=True):
+        array = record["requested_parameters"]["arrays"][store.plan.array_index - 1]
+        array.update(pressure_mbar=pressure, pulse_duration_ms=duration)
+        store.save_trial(record)
+    page.refresh()
+    page.table.selectRow(1)
+
+    def assert_order(*indices):
+        expected = [records[i]["trial_id"] for i in indices]
+        assert [row["trial_id"] for row in page.records] == expected
+        assert [
+            (int(page.table.item(i, 2).text()), int(page.table.item(i, 3).text()))
+            for i in range(len(indices))
+        ] == [combinations[i] for i in indices]
+
+    page.sort_by.setCurrentText("Druck, dann Impulsdauer")
+    assert_order(3, 2, 1, 4, 0)
+    page.sort_direction.click()
+    assert_order(0, 1, 4, 2, 3)
+    page.sort_by.setCurrentText("Impulsdauer, dann Druck")
+    assert_order(0, 2, 3, 1, 4)
+    page.sort_direction.click()
+    assert_order(1, 4, 3, 2, 0)
+    assert page.selected()["trial_id"] == records[1]["trial_id"]
+
+    actions = page.table.cellWidget(2, 8)
+    exclude = next(
+        button for button in actions.findChildren(QPushButton) if button.text() == "Ungültig"
+    )
+    exclude.click()
+    assert store.annotation(records[3]["trial_id"])["excluded"]
+    assert_order(1, 4, 3, 2, 0)
+    page.filter.setCurrentText("Ausgeschlossen")
+    assert_order(3, 2)
+    page.filter.setCurrentText("Alle Versuche")
+    page.sort_by.setCurrentText("Aufnahmereihenfolge")
+    assert_order(0, 1, 2, 3, 4)
+    assert not errors
+
+
+def test_grid_overview_stays_open_during_review_and_updates_counts(review_case):
+    page, _, _, errors, _ = review_case
+    page.show()
+    page.filter.setCurrentText("Ausgeschlossen")
+    assert len(page.records) == 1
+    page.grid_overview_button.click()
+    dialog = page.grid_overview_dialog
+    assert dialog.isVisible()
+    assert QApplication.activeModalWidget() is None
+    grid = dialog.table.model()
+    assert grid.headerData(0, Qt.Orientation.Vertical) == "2000 mbar"
+    assert grid.headerData(1, Qt.Orientation.Horizontal) == "110 ms"
+    assert grid.data(grid.index(0, 0)) == "1/1/0"
+    assert grid.data(grid.index(0, 1)) == "0/1/0"
+    assert grid.data(grid.index(1, 0)) == "0/0/0"
+    assert "1 ausgeschlossen" in grid.data(grid.index(0, 1), Qt.ItemDataRole.ToolTipRole)
+    assert grid.data(grid.index(1, 1)) == "0/0/0"
+    assert "1 zu prüfen" in grid.data(grid.index(1, 1), Qt.ItemDataRole.ToolTipRole)
+
+    page.filter.setCurrentText("Zu prüfen")
+    actions = page.table.cellWidget(0, 8)
+    overflip = next(
+        button for button in actions.findChildren(QPushButton) if button.text() == "Overflipped"
+    )
+    overflip.click()
+    assert dialog.isVisible()
+    assert page.table.rowCount() == 0
+    grid = dialog.table.model()
+    assert grid.data(grid.index(1, 1)) == "0/0/1"
+    assert "0 zu prüfen" in grid.data(grid.index(1, 1), Qt.ItemDataRole.ToolTipRole)
+
+    dialog.close()
+    assert not dialog.isVisible()
+    page.grid_overview_button.click()
+    assert page.grid_overview_dialog is dialog and dialog.isVisible()
+    assert not errors
 
 
 @pytest.mark.parametrize("decision", ["Flipped", "Ungültig"])

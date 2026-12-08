@@ -1201,6 +1201,51 @@ class TrainingWindow(QMainWindow):
         elif self.state in {"ready", "complete"}:
             self.send("resume", path)
 
+    def confirm_resume_camera(self, change):
+        labels = {
+            "processing": "Bildverarbeitung",
+            "camera_geometry": "Kamerabild",
+            "has_background": "Hintergrundbild vorhanden",
+            "capture_config": "Aufnahme",
+            "chute_angle_deg": "Rutschenwinkel im Bild",
+        }
+        differences = []
+        for field, archived in change["archived"].items():
+            current = change["current"][field]
+            if archived == current:
+                continue
+            label = labels.get(field, field)
+            if isinstance(archived, dict) and isinstance(current, dict):
+                for key in sorted(archived.keys() | current.keys()):
+                    before, after = archived.get(key, "—"), current.get(key, "—")
+                    if before != after:
+                        name = labels.get(key, f"{label} · {key}")
+                        differences.append(f"{name}  {before} → {after}")
+            else:
+                differences.append(f"{label}  {archived} → {current}")
+
+        dialog = QMessageBox(QMessageBox.Icon.Question, "Kampagne wiederaufnehmen", "", parent=self)
+        dialog.setText("Die aktuellen Kameraeinstellungen weichen von der Kampagne ab.")
+        dialog.setInformativeText(
+            f"{Path(change['directory']).name}\n\n"
+            "Prüfe, ob Bauteil, Kameraperspektive und Drehsinn weiterhin zur Kampagne passen. "
+            "Neue Aufnahmen speichern die aktuellen Kameraeinstellungen mit."
+        )
+        dialog.setDetailedText("\n".join(differences))
+        resume = dialog.addButton(
+            "Mit aktueller Kamera fortsetzen", QMessageBox.ButtonRole.AcceptRole
+        )
+        cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(cancel)
+        dialog.exec()
+        self.command_pending = False
+        if (
+            dialog.clickedButton() is resume
+            and self.state in {"ready", "complete"}
+            and not self.closing
+        ):
+            self.send("resume", change["directory"], change["current"])
+
     def confirm_series(self):
         if self.confirm_button.isEnabled():
             self.confirm_button.setEnabled(False)
@@ -1252,6 +1297,8 @@ class TrainingWindow(QMainWindow):
             elif value == "disconnected":
                 self.campaign_to_resume = None
                 self.band_label.setText("Band: Status unbekannt")
+        elif name == "camera_resume_confirmation":
+            self.confirm_resume_camera(value)
         elif name == "progress":
             self.can_skip = value["can_skip"]
             completed, total = value["sweep_slot"], value["total"]

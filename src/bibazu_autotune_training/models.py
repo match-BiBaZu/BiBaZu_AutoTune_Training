@@ -6,6 +6,7 @@ import copy
 import math
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
+from itertools import chain
 
 from bibazu_autotune.recipes import validate_parameters
 from bibazu_autotune.trial_context import validate_context
@@ -119,6 +120,7 @@ class ExperimentPlan:
     measure_angular_velocity: bool = False
     measure_shape_features: bool = False
     sweep_order: str = PRESSURE_FIRST
+    additional_pressures_mbar: tuple[int, ...] = ()
 
     def validate(self, *, require_pose=True):
         if type(self.measure_angular_velocity) is not bool:
@@ -154,7 +156,14 @@ class ExperimentPlan:
             raise ValueError("Unbekannte Rasterreihenfolge.")
         pressures = self.pressure.values(0, 6000)
         durations = self.pulse.values(1, 500)
-        if len(pressures) * len(durations) * self.repetitions > 1000000:
+        additional = self.additional_pressures_mbar
+        if not isinstance(additional, tuple) or any(
+            type(pressure) is not int or not 0 <= pressure <= 6000 for pressure in additional
+        ):
+            raise ValueError("Zusätzliche Druckwerte müssen Ganzzahlen von 0 bis 6000 mbar sein.")
+        if len(set(pressures + additional)) != len(pressures) + len(additional):
+            raise ValueError("Zusätzliche Druckwerte dürfen vorhandene Werte nicht wiederholen.")
+        if (len(pressures) + len(additional)) * len(durations) * self.repetitions > 1000000:
             raise ValueError("Eine Kampagne darf höchstens eine Million Versuche enthalten.")
 
     def points(self):
@@ -164,11 +173,18 @@ class ExperimentPlan:
     def _sweep_points(self):
         pressures = self.pressure.values(0, 6000)
         durations = self.pulse.values(1, 500)
+        additional = self.additional_pressures_mbar
+        # Append pressure blocks so saved trial point and repetition indices retain their meaning.
+        if self.sweep_order == PULSE_FIRST:
+            pairs = chain(
+                sweep_pairs(pressures, durations, order=PULSE_FIRST),
+                sweep_pairs(additional, durations[::-1]),
+            )
+        else:
+            pairs = sweep_pairs(pressures + additional, durations)
         return tuple(
             SweepPoint(index, pressure, duration)
-            for index, (pressure, duration) in enumerate(
-                sweep_pairs(pressures, durations, order=self.sweep_order)
-            )
+            for index, (pressure, duration) in enumerate(pairs)
         )
 
     def parameters_at(self, point, *, enabled=True):
@@ -182,7 +198,10 @@ class ExperimentPlan:
         return validate_parameters(result)
 
     def to_dict(self):
-        return asdict(self)
+        value = asdict(self)
+        if not self.additional_pressures_mbar:
+            value.pop("additional_pressures_mbar")
+        return value
 
     @classmethod
     def from_dict(cls, value, *, require_pose=True):
@@ -197,6 +216,10 @@ class ExperimentPlan:
         value.setdefault("presence_confirm_seconds", None)
         value.setdefault("uncertain_repeat_timing", "series_end")
         value.setdefault("sweep_order", PULSE_FIRST)  # Keep archived point and slot indices.
+        additional = value.get("additional_pressures_mbar", ())
+        if not isinstance(additional, (list, tuple)):
+            raise ValueError("Zusätzliche Druckwerte müssen als Liste vorliegen.")
+        value["additional_pressures_mbar"] = tuple(additional)
         value["classification"].setdefault("algorithm_version", 1)
         value["pressure"] = SweepRange(**value["pressure"])
         value["pulse"] = SweepRange(**value["pulse"])

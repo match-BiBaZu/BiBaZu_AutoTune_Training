@@ -57,6 +57,7 @@ class ExperimentRunner:
         self.pressure, self.vision, self.emit, self.clock = pressure, vision, emit, clock
         self.state = "disconnected"
         self.store = None
+        self.resumed_camera = None
         self.slot = 0
         self.record = None
         self.operation = self.motor_operation = None
@@ -179,17 +180,25 @@ class ExperimentRunner:
         self.operation_started = self.last_heartbeat = self.clock()
         self.change("connecting")
 
-    def check_camera(self):
+    def live_camera_state(self):
         state = self.vision.state()
         if state.get("stale_seconds", 99) > 1:
             raise ApiFailure("Keine aktuellen Kamerabilder.")
         if state.get("demo") and not getattr(self.pressure, "simulated", False):
             raise ApiFailure("Demo-Kamera ist für eine reale Messkampagne nicht zugelassen.")
-        if self.store and camera_signature(state) != camera_signature(
-            self.store.manifest["metadata"]["camera"]
-        ):
-            raise ApiFailure("Kamera-/Messkonfiguration geändert; neue Kampagne anlegen.")
+        return state
+
+    def check_camera(self):
+        state = self.live_camera_state()
         if self.store:
+            expected = self.resumed_camera or camera_signature(
+                self.store.manifest["metadata"]["camera"]
+            )
+            if camera_signature(state) != expected:
+                raise ApiFailure(
+                    "Kamera-/Messkonfiguration hat sich während der Sitzung geändert. "
+                    "Kampagne erneut wiederaufnehmen und Kamera prüfen."
+                )
             self.check_capture_support(self.store.plan)
         return state
 
@@ -226,7 +235,7 @@ class ExperimentRunner:
     def create(self, root, plan, assets, metadata):
         if self.state not in {"ready", "complete"} or self.operation or self.motor_operation:
             raise ApiFailure("Zuerst verbinden und laufende Operationen abschließen.")
-        camera = self.check_camera_without_campaign()
+        camera = self.live_camera_state()
         self.check_capture_support(plan)
         self.store = CampaignStore.create(
             root,
@@ -234,6 +243,7 @@ class ExperimentRunner:
             assets=assets,
             metadata={**metadata, "camera": camera_signature(camera), "plc": self.pressure.state()},
         )
+        self.resumed_camera = None
         self.slot, self.record, self.replaces = 0, None, None
         self.repeat_queue, self.repeat_active, self.return_slot, self.repeat_scope = (
             [],
@@ -248,19 +258,30 @@ class ExperimentRunner:
         self.emit("campaign", str(self.store.directory))
         self.disable("gate")
 
-    def check_camera_without_campaign(self):
-        previous, self.store = self.store, None
-        try:
-            return self.check_camera()
-        finally:
-            self.store = previous
-
-    def resume(self, directory):
+    def resume(self, directory, confirmed_camera=None):
         if self.state not in {"ready", "complete"} or self.operation or self.motor_operation:
             raise ApiFailure("Zuerst verbinden und laufende Operationen abschließen.")
-        self.store = CampaignStore(directory)
-        self.store.verify_assets()
-        self.check_camera()
+        store = CampaignStore(directory)
+        store.verify_assets()
+        archived_camera = camera_signature(store.manifest["metadata"]["camera"])
+        current_camera = camera_signature(self.live_camera_state())
+        if bool(archived_camera["demo"]) != bool(current_camera["demo"]):
+            raise ApiFailure(
+                "Für die Kampagne wieder denselben Kameramodus wählen (Demo oder real)."
+            )
+        if current_camera != archived_camera and current_camera != confirmed_camera:
+            self.emit(
+                "camera_resume_confirmation",
+                {
+                    "directory": str(store.directory),
+                    "archived": archived_camera,
+                    "current": current_camera,
+                },
+            )
+            return
+        self.check_capture_support(store.plan)
+        self.store = store
+        self.resumed_camera = current_camera
         self.store.interrupt_unfinished()
         self.campaign_bytes = self.store.storage_bytes()
         self.refresh_pending_repeats()
@@ -788,7 +809,7 @@ class ExperimentRunner:
             validate_parameters(actual)
             if self.state == "connecting":
                 self.vision.acquire()
-                self.check_camera_without_campaign()
+                self.live_camera_state()
                 self.cursor = self.vision.measurements()["latest_cursor"]
                 self.change("ready")
                 return

@@ -10,7 +10,7 @@ def create_deep_mlp():
 
 
 def create_four_layer_mlp():
-    return _create_mlp((32, 16, 8, 4), alpha=0.1, max_iter=1000)
+    return _create_mlp((32, 16, 8, 4), alpha=0.1, max_iter=1500)
 
 
 def create_ordinal_mlp():

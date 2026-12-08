@@ -95,6 +95,14 @@ vorgegeben werden. Die Vorschau zeigt den Kameradrehsinn vor dem Anlegen an.
 Erst nach Prüfung die Beobachtbarkeit bestätigen. Ohne diese Bestätigung werden
 Aufnahmen gespeichert und zur Prüfung markiert.
 
+Bei halber Verarbeitungsauflösung den Messbereich möglichst mit gerader Breite
+und Höhe in Pixeln einstellen. So lassen sich beide Abmessungen exakt halbieren.
+Bei einem 20 × 20 × 30 mm großen Quader lag der Median der Messrate mit einem
+Messbereich von 1552 × 820 Pixeln und 100 FPS Sollwert bei rund 100 Bildern pro
+Sekunde. 376 von 380 gespeicherten Aufnahmen hatten keine Frame-ID-Lücken.
+Die erreichte Rate am eigenen Aufbau während eines Durchlaufs in der Kamera-GUI
+unter **Protokoll & Details** anhand von **Messrate** und **ID-Lücken** prüfen.
+
 1. **SPS und Kamera verbinden**. Aktuelle Werte werden gelesen; es entsteht
    noch kein Kampagnenordner.
 2. Den realen Aufbau und das Raster bestätigen, den Ausgabeordner wählen und
@@ -146,9 +154,12 @@ nicht sicher als Hand erkannt; es gibt keinen STL-Bildabgleich.
 Alternativ gilt **Startmodus der Kamera-GUI verwenden**. Bewegungs- oder
 Hardwaretrigger werden dann in der Kamera-GUI eingestellt. Im
 manuellen Kameramodus ist zusätzlich **Manueller Kameratrigger** verfügbar.
-Der Kamera-/Messstand wird für die Kampagne festgehalten; Änderungen erfordern
-eine neue Kampagne. Livewerte dienen der Anzeige, die Klassifizierung verwendet
-die vollständige gespeicherte Aufnahme.
+Der ursprüngliche Kamera-/Messstand ist in der Kampagne gespeichert. Beim
+Wiederaufnehmen zeigt ein Dialog abweichende Kameraeinstellungen. Wenn Bauteil,
+Perspektive und Drehsinn weiterhin passen, lässt sich die Kampagne mit der
+aktuellen Einstellung fortsetzen. Diese Einstellung wird je Versuch gespeichert.
+Livewerte dienen der Anzeige, die Klassifizierung verwendet die vollständige
+gespeicherte Aufnahme.
 
 Zwischen Kombinationen und bei Fehlerpausen sind die Arrays aus. Das Band bleibt
 im normalen Ablauf separat bedienbar, auch am Kampagnenende. **Pause / Aufnahme
@@ -336,7 +347,14 @@ bewusst übersprungene Versuchsplätze werden nicht erneut ausgeführt.
 
 Unter **Daten prüfen** eine Kampagne öffnen oder die aktuelle Kampagne aus der
 Durchführung übernehmen. Die Tabelle lässt sich nach Klassen, Prüfbedarf oder
-Ausschluss filtern. Winkelkurve und Prüfvideo sind über den Frame-Regler
+Ausschluss filtern. Unter **Sortieren nach** stehen Aufnahmereihenfolge, Druck und
+Impulsdauer zur Auswahl. Der Button daneben wechselt die Sortierrichtung.
+**Rasterübersicht** zeigt je Druck und Impulsdauer die Anzahl **Kein Flip / Flip /
+Overflip** für die gesamte Kampagne. Es zählen automatisch gültige und manuell
+bestätigte Versuche. Die QuickInfo je Feld zeigt auch offene und ausgeschlossene
+Versuche. Das Rasterfenster kann während der Datenprüfung geöffnet bleiben und
+übernimmt die geprüften Ergebnisse beim Aktualisieren der Tabelle.
+Winkelkurve und Prüfvideo sind über den Frame-Regler
 gemeinsam durchsuchbar. Prüfentscheidungen werden mit einer Begründung gespeichert.
 Wiedereinschließen ist ebenfalls möglich. Ursprüngliche Messwerte
 und automatische Klassen bleiben unverändert.
@@ -537,8 +555,9 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
 1. Unter **Modelltraining** mehrere `campaign.json` auswählen. Über **Kampagne
    aus Datenprüfung hinzufügen** lässt sich auch die dort geöffnete Kampagne
    zur Liste hinzufügen. Kampagnen verschiedener Bauteile ergeben einen gemeinsamen Datensatz.
-2. Unter **Merkmalsatz** Physik, Physik mit STL-Füllgraden oder den gepaarten Vergleich
-   wählen. **Daten einlesen** zeigt die Klassen je Bauteil und die Ausschlussgründe.
+2. Unter **Merkmalsatz** Physik, Physik mit STL-Füllgraden,
+   **Ohne analytischen Druck · 11 Merkmale** oder den gepaarten Vergleich wählen.
+   **Daten einlesen** zeigt die Klassen je Bauteil und die Ausschlussgründe.
    Das Training verwendet bestätigte SPS-Sollwerte und gültige automatische oder
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
    Maximaldrehung verwendbar. Simulierte Versuche werden ausgespart.
@@ -575,12 +594,22 @@ Werkstücke für den Residual-GP, den bestehenden OvR-GP und den Probit-GP mit
 Mittelwert null. Der Bericht weist Brier-Score für `flipped`, Log Loss und
 Konfusionsmatrix getrennt für 90° und 180° aus.
 
-Alle Klassifikatoren unterstützen beide Merkmalsätze. Zu den zwölf Eingaben von `physics-v1`
-gehören die SPS-Sollwerte und der analytische Überdruck für die jeweilige Impulsdauer.
+Alle Klassifikatoren unterstützen die beiden Merkmalsätze mit analytischem Druck.
+Zu den zwölf Eingaben von `physics-v1` gehören die SPS-Sollwerte und der
+analytische Überdruck für die jeweilige Impulsdauer.
 Hinzu kommen Masse, Trägheitsmoment an der Kippkante, Hubhöhe, Hebelarm,
 wirksame Düsenfläche, Zielwinkel, Offset,
 Bandgeschwindigkeit und Verzögerung. Der analytische Druck wird aus dem
 archivierten Analysezustand mit der aktuellen gemeinsamen Formel berechnet.
+
+**Ohne analytischen Druck · 11 Merkmale** (`physics-no-analytical-pressure-v1`)
+lässt den analytischen Überdruck weg. SPS-Solldruck, Impulsdauer sowie Geometrie-
+und Prozessmerkmale bleiben Eingaben. Damit lassen sich auch sonst geeignete
+Kampagnen ohne archivierte Konfiguration für die Druckberechnung verwenden.
+Die Modelle unter **Physics-Informed Features** stehen zur Auswahl. Der
+**Residual-Gaußprozess (OvR)** braucht den SPS-Referenzdruck und ist bei diesem
+Merkmalsatz deaktiviert. AutoTune bewertet das Raster mit einem so trainierten
+Modell ohne analytische Druckberechnung und zeigt in **Analytisch [mbar]** `—` an.
 
 `physics-fill-2x2x2-v1` hängt acht Materialanteile der vollständigen STL in ihrer
 Ausgangspose an. Die eng umschließende Box wird entlang Höhe (H), Querrichtung (Q)

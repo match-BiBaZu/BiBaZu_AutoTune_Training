@@ -8,7 +8,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QEvent, QSettings, Qt
+from PyQt6.QtCore import QEvent, QSettings, Qt, QTimer
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPushButton
@@ -16,6 +16,7 @@ from training_test_support import prepare
 
 from bibazu_autotune_training.app import TrainingWindow
 from bibazu_autotune_training.dataset import DatasetReader
+from bibazu_autotune_training.demo import DemoVision
 from bibazu_autotune_training.storage import CampaignStore
 
 
@@ -90,6 +91,38 @@ def test_window_starts_offline_and_has_four_workspaces(training_window, tmp_path
     assert window.settling.value() == 2.0
     assert not window.confirm_button.isEnabled()
     assert not (tmp_path / "campaigns").exists()
+    assert not errors
+
+
+def test_resume_dialog_shows_camera_difference_and_continues(
+    training_window, tmp_path, monkeypatch
+):
+    window, wait, errors = training_window
+    prepare_campaign(window, wait, tmp_path)
+    directory = window.campaign_path
+    window.release_session()
+    wait(lambda: window.state == "disconnected")
+    original_state = DemoVision.state
+    monkeypatch.setattr(
+        DemoVision,
+        "state",
+        lambda vision: {**original_state(vision), "processing": {"chute_angle_deg": -1.0}},
+    )
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: directory)
+    original_exec = QMessageBox.exec
+    seen = []
+
+    def confirm(dialog):
+        seen.append(dialog.detailedText())
+        button = next(b for b in dialog.buttons() if b.text() == "Mit aktueller Kamera fortsetzen")
+        QTimer.singleShot(0, button.click)
+        return original_exec(dialog)
+
+    monkeypatch.setattr(QMessageBox, "exec", confirm)
+    window.resume_campaign(connect_if_needed=True)
+    wait(lambda: window.state == "gate" and bool(seen))
+    assert "Rutschenwinkel im Bild" in seen[0]
+    assert window.campaign_path == directory
     assert not errors
 
 

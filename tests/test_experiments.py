@@ -15,6 +15,8 @@ from bibazu_autotune_training.classification import evaluate
 from bibazu_autotune_training.dataset import DatasetReader
 from bibazu_autotune_training.demo import DemoPressure, DemoVision
 from bibazu_autotune_training.models import (
+    PRESSURE_FIRST,
+    PULSE_FIRST,
     ClassificationConfig,
     ExperimentPlan,
     SweepRange,
@@ -149,6 +151,41 @@ def test_raster_visits_all_pairs_changing_only_one_axis(plan_assets, legacy):
             + (left.pulse_duration_ms != right.pulse_duration_ms)
         ) == 1
     assert ExperimentPlan.from_dict(plan.to_dict()) == plan
+
+
+@pytest.mark.parametrize("order", [PRESSURE_FIRST, PULSE_FIRST])
+def test_additional_pressures_append_to_existing_campaign(plan_assets, tmp_path, order):
+    plan, assets = plan_assets
+    plan = replace(plan, sweep_order=order)
+    store = CampaignStore.create(tmp_path, plan, assets=assets)
+    original_points = plan.points()
+    old_slots = len(original_points) * plan.repetitions
+    for slot in range(old_slots):
+        point_index, repetition = divmod(slot, plan.repetitions)
+        store.save_trial(
+            {
+                "trial_id": f"{slot:032x}",
+                "created_utc": store.manifest["created_utc"],
+                "point_index": point_index,
+                "repetition": repetition + 1,
+                "slot": slot,
+                "resolution": "accepted",
+            }
+        )
+
+    replacement = replace(plan, additional_pressures_mbar=(1000, 1250))
+    atomic_json(
+        store.directory / "campaign.json", {**store.manifest, "plan": replacement.to_dict()}
+    )
+    reopened = CampaignStore(store.directory)
+    points = reopened.plan.points()
+    assert reopened.campaign_id == store.campaign_id
+    assert points[:len(original_points)] == original_points
+    assert reopened.next_slot() == old_slots
+    assert points[len(original_points)].pulse_duration_ms == original_points[-1].pulse_duration_ms
+    assert {(p.pressure_mbar, p.pulse_duration_ms) for p in points[len(original_points):]} == {
+        (1000, 100), (1000, 110), (1250, 100), (1250, 110)
+    }
 
 
 @pytest.mark.parametrize(
@@ -463,6 +500,47 @@ def test_camera_configuration_change_prevents_any_new_trial(experiment):
     with pytest.raises(RuntimeError, match="konfiguration"):
         runner.confirm()
     assert not vision.trials
+
+
+def test_resume_confirms_live_camera_and_records_it_per_trial(experiment):
+    runner, pressure, vision, clock, until, events = experiment
+    runner.confirm()
+    until("waiting")
+    runner.conveyor(True)
+    until("gate")
+    store = runner.store
+    manifest_path = store.directory / "campaign.json"
+    original_manifest = manifest_path.read_bytes()
+    originals = store.trials()
+    runner.release()
+    runner.connect()
+    until("ready")
+    original_state = vision.state
+    angle = [-1.0]
+    vision.state = lambda: {**original_state(), "processing": {"chute_angle_deg": angle[0]}}
+
+    runner.resume(store.directory)
+    event, change = events[-1]
+    assert event == "camera_resume_confirmation"
+    assert runner.state == "ready"
+    assert store.trials() == originals
+
+    angle[0] = -1.5
+    runner.resume(store.directory, change["current"])
+    event, refreshed = events[-1]
+    assert event == "camera_resume_confirmation"
+    assert refreshed["current"] != change["current"]
+    runner.resume(store.directory, refreshed["current"])
+    until("gate")
+    assert runner.store.campaign_id == store.campaign_id
+    assert runner.slot == 2
+    assert manifest_path.read_bytes() == original_manifest
+
+    runner.confirm()
+    until("waiting")
+    recorded = store.trial(runner.record["trial_id"])
+    assert recorded["camera_state"]["processing"]["chute_angle_deg"] == -1.5
+    assert store.trials()[:2] == originals
 
 
 def test_import_rejects_wrong_trial_and_path_traversal(experiment):
