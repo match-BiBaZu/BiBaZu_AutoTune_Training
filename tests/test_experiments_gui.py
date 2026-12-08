@@ -76,13 +76,14 @@ def prepare_campaign(window, wait, tmp_path):
     wait(lambda: window.state == "gate")
 
 
-def test_window_starts_offline_and_has_four_workspaces(training_window, tmp_path):
+def test_window_starts_offline_and_has_five_workspaces(training_window, tmp_path):
     window, wait, errors = training_window
     assert [window.pages.tabText(i) for i in range(window.pages.count())] == [
         "Versuche aufnehmen",
         "Daten prüfen",
         "Wiederholungsrunde",
         "Modelltraining",
+        "Modellvalidierung",
     ]
     assert window.repeat_page.isAncestorOf(window.repeat_uncertain_button)
     assert window.repeat_resume_button.isEnabled()

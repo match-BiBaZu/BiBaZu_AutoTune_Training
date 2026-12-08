@@ -22,6 +22,7 @@ from bibazu_autotune.ml.artifacts import (
     RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
     RESIDUAL_LEARNING_LABEL,
+    TRAINING_SNAPSHOT_FILENAME,
     load_model,
     read_metadata,
     save_model,
@@ -42,6 +43,7 @@ from test_experiments import plan_assets as plan_assets
 from test_experiments_gui import training_window as training_window
 from threadpoolctl import threadpool_limits
 
+from bibazu_autotune_training.model_validation import cross_validate_model, evaluate_external_model
 from bibazu_autotune_training.models import SweepRange
 from bibazu_autotune_training.physics_informed_features.dataset import read_campaigns
 from bibazu_autotune_training.physics_informed_features.gaussian_process import (
@@ -61,6 +63,7 @@ from bibazu_autotune_training.physics_informed_features.training import (
 )
 from bibazu_autotune_training.storage import CampaignStore
 from bibazu_autotune_training.training_jobs import run_training_jobs
+from bibazu_autotune_training.training_registry import CLASSIFIERS
 
 
 def campaign_for_part(
@@ -145,6 +148,10 @@ def test_train_four_parts_and_use_the_model_on_another_geometry(plan_assets, tmp
     loaded = load_model(artifact)
     assert (artifact / "model.skops").is_file()
     assert loaded.metadata["schema_version"] == 1
+    assert loaded.metadata["validation"] == {"status": "unvalidated", "folds": 0}
+    assert (artifact / TRAINING_SNAPSHOT_FILENAME).is_file()
+    cross_validate_model(artifact)
+    loaded = load_model(artifact)
     assert loaded.metadata["validation"]["folds"] == 4
     assert len(loaded.metadata["validation"]["by_part"]) == 4
     direct = create_gp().fit(data.features, data.labels)
@@ -317,6 +324,8 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
     page.train_button.click()
     wait(lambda: page.worker is None)
     assert "Modell gespeichert" in page.status.text()
+    window.validation.cross_button.click()
+    wait(lambda: window.validation.worker is None)
 
     context = context_from_snapshot(
         target.plan.snapshot, target.plan.parameters, target.plan.array_index
@@ -389,6 +398,8 @@ def test_training_without_analytical_pressure(training_window, plan_assets, tmp_
     page.train_button.click()
     wait(lambda: page.worker is None)
     assert "Modell gespeichert" in page.status.text()
+    window.validation.cross_button.click()
+    wait(lambda: window.validation.worker is None)
 
     source = sources[0]
     context = context_from_snapshot(
@@ -422,6 +433,114 @@ def test_training_without_analytical_pressure(training_window, plan_assets, tmp_
     assert not errors
 
 
+@pytest.mark.parametrize("kind", [GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND, RESIDUAL_GP_MODEL_KIND])
+def test_training_only_fits_one_estimator(plan_assets, tmp_path, monkeypatch, kind):
+    plan, _ = plan_assets
+    stores = [campaign_for_part(tmp_path, plan, index) for index in range(2)]
+    paths = [store.directory for store in stores]
+    data = read_campaigns(paths, RESIDUAL_VERSION) if kind == RESIDUAL_GP_MODEL_KIND else (
+        read_campaigns(paths)
+    )
+    spec = CLASSIFIERS[kind]
+    fits = []
+
+    def create():
+        estimator = spec.create()
+        original_fit = type(estimator).fit
+
+        def fit(model, features, labels):
+            fits.append(len(labels))
+            return original_fit(model, features, labels)
+
+        monkeypatch.setattr(type(estimator), "fit", fit)
+        return estimator
+
+    monkeypatch.setitem(CLASSIFIERS, kind, replace(spec, create=create))
+    path = train_and_save(data, "Ein Fit", tmp_path / "models", model_kind=kind)
+    assert fits == [len(data.labels)]
+    assert read_metadata(path)["validation"]["status"] == "unvalidated"
+    assert load_model(path).classes == FLIP_CLASSES
+
+
+@pytest.mark.parametrize("external_first", [False, True])
+def test_validation_methods_are_independent(
+    training_window, plan_assets, tmp_path, monkeypatch, external_first
+):
+    window, wait, errors = training_window
+    plan, _ = plan_assets
+    outcomes = ("not_flipped", "flipped", "flipped")
+    stores = [campaign_for_part(tmp_path, plan, index, outcomes=outcomes) for index in range(2)]
+    external = campaign_for_part(tmp_path, plan, 2)
+    page = window.training
+    page.add_campaigns(store.directory for store in stores)
+    page.inspect_button.click()
+    wait(lambda: page.worker is None)
+    page.train_button.click()
+    wait(lambda: page.worker is None)
+
+    validation = window.validation
+    [artifact] = validation.selected_models()
+    original_model = (artifact / "model.skops").read_bytes()
+    assert read_metadata(artifact)["validation"]["status"] == "unvalidated"
+    assert not (artifact / "external_validation.json").exists()
+
+    # Changes after training must not change the stored cross-validation inputs.
+    for store in stores:
+        record = store.trials()[0]
+        store.annotate(record["trial_id"], "flipped", False, "Spätere Sichtprüfung")
+    validation.add_campaigns([stores[0].directory, external.directory])
+
+    buttons = (validation.cross_button, validation.external_button)
+    if external_first:
+        buttons = buttons[::-1]
+
+    def unexpected_fit(*_args, **_kwargs):
+        raise AssertionError("Externe Prüfung darf das Modell nicht neu trainieren.")
+
+    for button in buttons:
+        assert button.isEnabled()
+        with monkeypatch.context() as phase:
+            if button is validation.external_button:
+                phase.setattr("sklearn.pipeline.Pipeline.fit", unexpected_fit)
+            button.click()
+            assert not page.train_button.isEnabled()
+            wait(lambda: not validation.running())
+        assert "1 Prüfbericht gespeichert" in validation.status.text()
+
+    metadata = read_metadata(artifact)
+    cross = metadata["validation"]
+    assert cross["folds"] == 2 and cross["trials"] == 6
+    report = metadata["external_validation"]
+    assert report["campaign_ids"] == [external.campaign_id]
+    assert report["trials"] == 3
+    assert report["excluded"] == {"Bauteil oder Kampagne war im Training": 3}
+    assert report["unmodelled_class_counts"] == {"overflipped": 1}
+    assert np.asarray(report["confusion_matrix"]).sum() == 3
+    assert (artifact / "model.skops").read_bytes() == original_model
+    assert not errors
+
+
+def test_legacy_model_keeps_report_and_supports_external_validation(plan_assets, tmp_path):
+    plan, _ = plan_assets
+    source = campaign_for_part(tmp_path, plan, 0)
+    target = campaign_for_part(tmp_path, plan, 1)
+    data = read_campaigns([source.directory])
+    estimator = create_gp().fit(data.features, data.labels)
+    previous_report = {"status": "validated", "folds": 2, "log_loss": 0.8}
+    artifact = save_model(estimator, {
+        "part_groups": list(set(data.groups)),
+        "validation": previous_report,
+        "feature_bounds": np.column_stack((data.features.min(0), data.features.max(0))).tolist(),
+    }, tmp_path / "models")
+    with pytest.raises(ValueError, match="kein Trainingsdatensatz"):
+        cross_validate_model(artifact)
+    report = evaluate_external_model(artifact, [target.directory])
+    metadata = read_metadata(artifact)
+    assert metadata["validation"] == previous_report
+    assert metadata["external_validation"] == report
+    assert report["campaign_ids"] == [target.campaign_id]
+
+
 def test_training_page_exports_all_models_in_one_run(training_window, plan_assets, tmp_path):
     window, wait, errors = training_window
     plan, _ = plan_assets
@@ -450,8 +569,10 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
     assert not page.train_button.isEnabled()
     wait(lambda: page.worker is None, timeout=60)
     assert page.status.text().count("Modell gespeichert") == len(expected_kinds)
-    assert page.status.text().count("Brier-Score (flipped)") == len(expected_kinds)
-    assert page.report.toPlainText().count("Konfusionsmatrix") == len(expected_kinds)
+    assert page.status.text().count("Prüfung ausstehend") == len(expected_kinds)
+    window.validation.cross_button.click()
+    wait(lambda: window.validation.worker is None, timeout=60)
+    assert window.validation.report.toPlainText().count("Konfusionsmatrix") == len(expected_kinds)
 
     context = context_from_snapshot(
         target.plan.snapshot, target.plan.parameters, target.plan.array_index
@@ -559,11 +680,14 @@ def test_residual_training_compares_both_angles_on_shared_trials(
     np.testing.assert_allclose(rows[:, -1], rows[:, 2] * 2 + 12.34)
     page.train_button.click()
     wait(lambda: page.worker is None, timeout=60)
-    report = page.report.toPlainText()
+    window.validation.references.setChecked(True)
+    window.validation.cross_button.click()
+    wait(lambda: window.validation.worker is None, timeout=60)
+    report = window.validation.report.toPlainText()
     assert "90° · 6 Versuche · 2 Werkstücke" in report
     assert "180° · 6 Versuche · 2 Werkstücke" in report
     assert report.count("Residual-GP gegenüber m = 0") == 2
-    assert report.count("Bestehender OvR-GP · Brier flipped") == 2
+    assert "Bestehender OvR-GP" in report
 
     context = context_from_snapshot(
         scaled.plan.snapshot, scaled.plan.parameters, scaled.plan.array_index
@@ -577,7 +701,13 @@ def test_residual_training_compares_both_angles_on_shared_trials(
         gp, residual = models[GP_MODEL_KIND], models[RESIDUAL_GP_MODEL_KIND]
         assert gp.metadata["comparison"] == residual.metadata["comparison"]
         comparison = residual.metadata["comparison"]
-        assert len(comparison["test_parts_by_fold"]) == 4
+        assert len(residual.metadata["validation"]["test_parts_by_fold"]) == 4
+        assert gp.metadata["validation"]["test_parts_by_fold"] == (
+            residual.metadata["validation"]["test_parts_by_fold"]
+        )
+        gp_report = dict(gp.metadata["validation"])
+        gp_report.pop("checked_utc")
+        assert residual.metadata["validation"]["comparators"][GP_MODEL_KIND] == gp_report
         assert comparison["trial_ids"] == [list(key) for key in page.dataset.trial_ids]
         for variant in (
             gp.metadata["validation"],
@@ -613,6 +743,7 @@ def test_failed_gp_job_does_not_discard_forest(training_window, plan_assets, tmp
         features=np.tile(data.features, (repeats, 1)),
         labels=data.labels * repeats,
         groups=data.groups * repeats,
+        trial_ids=data.trial_ids * repeats,
     )
     page = window.training
     page.show_dataset(data)

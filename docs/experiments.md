@@ -556,7 +556,8 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    aus Datenprüfung hinzufügen** lässt sich auch die dort geöffnete Kampagne
    zur Liste hinzufügen. Kampagnen verschiedener Bauteile ergeben einen gemeinsamen Datensatz.
 2. Unter **Merkmalsatz** Physik, Physik mit STL-Füllgraden,
-   **Ohne analytischen Druck · 11 Merkmale** oder den gepaarten Vergleich wählen.
+   **Ohne analytischen Druck · 11 Merkmale** oder **Physik und STL-Füllgrade als Paar
+   trainieren** wählen.
    **Daten einlesen** zeigt die Klassen je Bauteil und die Ausschlussgründe.
    Das Training verwendet bestätigte SPS-Sollwerte und gültige automatische oder
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
@@ -568,8 +569,9 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    **Ordinales MLP** lernt mit 16 Neuronen einen gemeinsamen Wert und nutzt gelernte
    Schwellen, um die Wahrscheinlichkeiten der geordneten Klassen `not_flipped`,
    `flipped` und `overflipped` zu bestimmen. Einen Modellnamen eingeben und
-   **Trainieren und speichern** starten. Mehrere ausgewählte
-   Modelle können parallel trainieren.
+   **Trainieren und speichern** starten. Pro Modell und Merkmalsatz läuft ein Fit
+   auf allen verwendbaren Versuchen. Mehrere ausgewählte Modelle können parallel
+   trainieren.
    Erforderlich sind `flipped` und mindestens eine Gegenklasse (`not_flipped`
    oder `overflipped`) im gesamten ausgewählten Datensatz. Pro Bauteil kann die
    Klassenverteilung unterschiedlich sein. Bei zwei vorhandenen Klassen weist AutoTune
@@ -588,11 +590,6 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
 4. In AutoTune das Werkstück und seine Posen wählen und direkt **ML-Empfehlung …**
    öffnen. Im Dialog Aufbau und Bandgeschwindigkeit wählen, das Modell auswählen
    und das gewünschte Raster bewerten.
-
-Der Residual-Vergleich nutzt je Merkmalsatz dieselben Versuche und zurückgehaltenen
-Werkstücke für den Residual-GP, den bestehenden OvR-GP und den Probit-GP mit
-Mittelwert null. Der Bericht weist Brier-Score für `flipped`, Log Loss und
-Konfusionsmatrix getrennt für 90° und 180° aus.
 
 Alle Klassifikatoren unterstützen die beiden Merkmalsätze mit analytischem Druck.
 Zu den zwölf Eingaben von `physics-v1` gehören die SPS-Sollwerte und der
@@ -624,24 +621,31 @@ Geometrie- und Prozessangaben. Bei 180° muss der Drehsinn aus dem Kandidaten od
 Drehbefehl hervorgehen. Der Bericht nennt betroffene Kampagnen und Versuchs-IDs,
 wenn sich eine Konfiguration nicht eindeutig rekonstruieren lässt.
 
-Der **gepaarte Vergleich** verwendet für beide Schemata die Schnittmenge der
-gültigen Versuchs-IDs und dieselben nach STL-Hash gebildeten Testfalten. Der Bericht
-stellt Log Loss und Brier-Score für `flipped` gesamt und pro Werkstück gegenüber.
-Die beiden Modellordner dokumentieren die Vergleichskennung, Versuchs-IDs und Testwerkstücke.
-Für die Bewertung des Zusatznutzens werden gelabelte Flipversuche mit unterschiedlichen
-Füllgradverteilungen benötigt.
-
-Für die Kreuzvalidierung werden vollständige Bauteile anhand des STL-Hashes
-zurückgehalten. Die GUI zeigt Log Loss, den Brier-Score für `flipped` und die Konfusionsmatrix
-oder meldet **An neuen Bauteilen ungeprüft**, wenn eine geeignete Gruppenprüfung fehlt.
-Das endgültige Modell enthält anschließend alle ausgewählten, geeigneten
-Versuche.
-
-Ein Modellordner enthält `model.skops` und `metadata.json`.
+Ein neuer Modellordner enthält `model.skops`, `metadata.json` und den verwendeten
+Trainingsdatensatz `training_snapshot.npz`. Dieser enthält Merkmale, Klassen,
+STL-Hashes und Versuchskennungen.
 Unter Windows liegt der gemeinsame Speicher standardmäßig in
 `%APPDATA%/BiBaZuAutoTune/ml_models`. Die Metadaten dokumentieren
-Modelltyp, Modellansatz, Merkmalsversion, Kampagnen, Bibliotheksversionen und Prüfergebnisse.
-Das Training liest die gespeicherten Kampagnen und Prüfentscheidungen.
+Modelltyp, Modellansatz, Merkmalsversion, Kampagnen und Bibliotheksversionen.
+
+## 6. Gespeicherte Modelle validieren
+
+Unter **Modellvalidierung** lassen sich gespeicherte Modelle auswählen und unabhängig prüfen.
+
+- **Kreuzvalidierung starten** liest den gespeicherten Trainingsdatensatz und hält in bis zu
+  fünf Falten vollständige Bauteile anhand des STL-Hashes zurück. Ein Modellpaar für Physik
+  und STL-Füllgrade verwendet dieselben Versuchs-IDs und Testwerkstücke. **Referenzmodelle
+  des Residual-GPs mitprüfen** ergänzt den bestehenden OvR-GP und den Probit-GP mit Mittelwert
+  null auf denselben Falten. Bei älteren Modellen stehen bereits gespeicherte Berichte zur
+  Verfügung.
+- **Externe Prüfung starten** lädt das fertige Modell, berechnet Vorhersagen für separat
+  ausgewählte Kampagnen und bewertet die Versuche an neuen Bauteilen. Die Seite weist aus,
+  wie viele Versuche zu Trainingsbauteilen oder Trainingskampagnen gehören. In die externe
+  Bewertung gehen die übrigen Versuche ein.
+
+Die Berichte zeigen Log Loss, den Brier-Score für `flipped` und die Konfusionsmatrix
+gesamt, je Bauteil sowie für 90° und 180°. Der letzte Bericht je Prüfart liegt im
+Modellordner in `validation.json` bzw. `external_validation.json`.
 
 ## Prüfung
 

@@ -10,10 +10,8 @@ from bibazu_autotune.ml.artifacts import (
     RESIDUAL_GP_MODEL_KIND,
     RESIDUAL_LEARNING_LABEL,
     model_directory,
-    read_metadata,
 )
 from bibazu_autotune.ml.features import (
-    BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
     FILL_VERSION,
     NO_ANALYTICAL_PRESSURE_VERSION,
@@ -60,11 +58,15 @@ class TrainingWorker(QThread):
 
 
 class TrainingPage(QWidget):
+    busy_changed = pyqtSignal(bool)
+    models_saved = pyqtSignal(object)
+
     def __init__(self, current_campaign, campaign_directory, parent=None):
         super().__init__(parent)
         self.current_campaign = current_campaign
         self.campaign_directory = campaign_directory
         self.worker = None
+        self.validation_busy = False
         self.dataset = None
 
         layout = QVBoxLayout(self)
@@ -80,7 +82,7 @@ class TrainingPage(QWidget):
         )
         self.feature_mode.addItem("Physik und STL-Füllgrade · 20 Merkmale", FILL_VERSION)
         self.feature_mode.addItem(
-            "Gepaarter Vergleich · gleiche Versuche und Testwerkstücke", "paired"
+            "Physik und STL-Füllgrade als Paar trainieren", "paired"
         )
         form.addRow("Merkmalsatz", self.feature_mode)
         model_options = QGridLayout()
@@ -180,7 +182,7 @@ class TrainingPage(QWidget):
         self.update_controls()
 
     def update_controls(self):
-        busy = self.worker is not None
+        busy = self.worker is not None or self.validation_busy
         residual = self.model_checkboxes[RESIDUAL_GP_MODEL_KIND]
         supports_residual = self.feature_mode.currentData() != NO_ANALYTICAL_PRESSURE_VERSION
         if not supports_residual and residual.isChecked():
@@ -200,6 +202,10 @@ class TrainingPage(QWidget):
         self.train_button.setEnabled(
             not busy and bool(self.name.text().strip()) and not self.training_selection_error()
         )
+
+    def set_validation_busy(self, busy):
+        self.validation_busy = busy
+        self.update_controls()
 
     def selected_model_kinds(self):
         return tuple(kind for kind, choice in self.model_checkboxes.items() if choice.isChecked())
@@ -230,13 +236,14 @@ class TrainingPage(QWidget):
         self.update_controls()
 
     def start_worker(self, operation, on_result):
-        if self.worker is not None:
+        if self.worker is not None or self.validation_busy:
             return
         worker = TrainingWorker(operation, self)
         self.worker = worker
         worker.progress.connect(self.status.setText)
         worker.finished.connect(lambda: self.finish_worker(worker, on_result))
         self.update_controls()
+        self.busy_changed.emit(True)
         worker.start()
 
     def finish_worker(self, worker, on_result):
@@ -246,6 +253,7 @@ class TrainingPage(QWidget):
         else:
             on_result(worker.result)
         self.update_controls()
+        self.busy_changed.emit(False)
         worker.deleteLater()
 
     def inspect(self):
@@ -313,124 +321,20 @@ class TrainingPage(QWidget):
     def show_models(self, results):
         statuses = []
         reports = [self.report.toPlainText()]
-        paired = self.feature_mode.currentData() == "paired"
-        comparisons = {}
-        by_feature = {}
+        saved = []
         for result in results:
             label = FLIP_MODEL_LABELS[result.model_kind]
-            if paired:
+            if self.feature_mode.currentData() == "paired":
                 label += f" · {result.feature_version}"
             if result.path is None:
-                status = f"Fehler: {result.error}"
+                status = f"Fehler · {result.error}"
                 reports.append(f"{label}\n{status}")
             else:
-                try:
-                    metadata = read_metadata(result.path)
-                    status, lines = self.model_report(metadata)
-                    version = BASE_VERSION_BY_RESIDUAL.get(
-                        result.feature_version, result.feature_version
-                    )
-                    by_feature.setdefault(version, {})[result.model_kind] = metadata
-                    if paired:
-                        comparisons.setdefault(result.model_kind, {})[version] = metadata
-                except (OSError, ValueError, KeyError) as exc:
-                    status, lines = "Modell gespeichert", [f"Prüfbericht nicht lesbar: {exc}"]
-                reports.append("\n".join([label, str(result.path), *lines]))
+                status = "Modell gespeichert · Prüfung ausstehend"
+                reports.append(f"{label}\n{result.path}")
+                saved.append(result.path)
             statuses.append(f"{label} · {status}")
-        if paired:
-            reports.extend(
-                self.comparison_report(kind, models) for kind, models in comparisons.items()
-            )
-        reports.extend(
-            self.residual_comparison_report(version, models)
-            for version, models in by_feature.items()
-            if RESIDUAL_GP_MODEL_KIND in models
-        )
         self.status.setText("\n".join(statuses))
         self.report.setPlainText("\n\n".join(reports))
-
-    def residual_comparison_report(self, version, models):
-        residual = models[RESIDUAL_GP_MODEL_KIND]["validation"]
-        comparators = residual["comparators"]
-        gp = models.get(GP_MODEL_KIND, {}).get("validation", comparators.get(GP_MODEL_KIND, {}))
-        zero_mean = comparators["zero_mean_probit"]
-        lines = [f"Vergleich auf zurückgehaltenen Werkstücken · {version}"]
-        for angle in ("90", "180"):
-            result = residual["by_angle"][angle]
-            uncorrected = zero_mean["by_angle"][angle]
-            lines.append(f"{angle}° · {result['trials']} Versuche · {result['parts']} Werkstücke")
-            for label, score in (
-                ("Residual-GP", result),
-                ("Probit-GP mit m = 0", uncorrected),
-                ("Bestehender OvR-GP", gp.get("by_angle", {}).get(angle, {})),
-            ):
-                if score.get("status") != "validated":
-                    lines.append(f"{label} · ungeprüft")
-                    continue
-                lines.append(
-                    f"{label} · Brier flipped {score['brier_flipped']:.4f} · "
-                    f"Log Loss {score['log_loss']:.4f} · Konfusionsmatrix "
-                    f"{score['confusion_matrix']}"
-                )
-            if result["status"] == uncorrected["status"] == "validated":
-                brier_delta = result["brier_flipped"] - uncorrected["brier_flipped"]
-                loss_delta = result["log_loss"] - uncorrected["log_loss"]
-                advantage = brier_delta < 0 and loss_delta <= 0
-                conclusion = "Vorteil gemessen" if advantage else "Vorteil nicht nachgewiesen"
-                lines.append(
-                    f"Residual-GP gegenüber m = 0 · Δ Brier {brier_delta:+.4f} · "
-                    f"Δ Log Loss {loss_delta:+.4f} · {conclusion}"
-                )
-        return "\n".join(lines)
-
-    def comparison_report(self, kind, models):
-        first = next(iter(models.values()))
-        comparison = first["comparison"]
-        lines = [f"{FLIP_MODEL_LABELS[kind]} · {len(comparison['trial_ids'])} gemeinsame Versuche"]
-        for i, parts in enumerate(comparison["test_parts_by_fold"], 1):
-            lines.append(f"Testwerkstücke Fold {i} · " + ", ".join(parts))
-        if len(models) != 2 or any(
-            m["validation"]["status"] != "validated" for m in models.values()
-        ):
-            return "\n".join([*lines, "Vergleich ungeprüft."])
-        baseline = models[FEATURE_VERSION]["validation"]
-        extended = models[FILL_VERSION]["validation"]
-        lines.append("Werkstück · Log Loss · Brier flipped (jeweils Physik / mit Füllgraden)")
-
-        def metrics(name, a, b):
-            return (
-                f"{name} · {a['log_loss']:.4f} / {b['log_loss']:.4f} · "
-                f"{a['brier_flipped']:.4f} / {b['brier_flipped']:.4f}"
-            )
-
-        lines.append(metrics("Gesamt", baseline, extended))
-        for part, values in baseline["by_part"].items():
-            lines.append(
-                metrics(self.dataset.by_part[part]["name"], values, extended["by_part"][part])
-            )
-        return "\n".join(lines)
-
-    def model_report(self, metadata):
-        validation = metadata["validation"]
-        if validation["status"] == "validated":
-            status = (
-                f"Modell gespeichert · {validation['folds']} Gruppenfalten · "
-                f"Log Loss {validation['log_loss']:.3f}"
-            )
-            if "brier_flipped" in validation:
-                status += f" · Brier-Score (flipped) {validation['brier_flipped']:.3f}"
-            lines = [
-                "Klassenreihenfolge: " + ", ".join(validation["class_order"]),
-                "Konfusionsmatrix (Zeilen: beobachtet, Spalten: vorhergesagt):",
-                *(str(row) for row in validation["confusion_matrix"]),
-            ]
-            for part, result in validation["by_part"].items():
-                name = self.dataset.by_part[part]["name"]
-                lines.append(f"{name} ({part[:8]}) · Log Loss {result['log_loss']:.3f}")
-        else:
-            status = "Modell gespeichert · An neuen Bauteilen ungeprüft"
-            lines = ["Bauteilprüfung benötigt alle modellierten Klassen in jeder Trainingsfalte."]
-        missing = [label for label in FLIP_CLASSES if label not in metadata["classes"]]
-        if missing:
-            lines.insert(0, "Keine Schätzung für " + ", ".join(missing) + ".")
-        return status, lines
+        if saved:
+            self.models_saved.emit(saved)

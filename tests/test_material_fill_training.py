@@ -212,14 +212,18 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
     assert missing.trials()[0]["trial_id"] in page.report.toPlainText()
     page.train_button.click()
     wait(lambda: page.worker is None, timeout=60)
-    assert "18 gemeinsame Versuche" in page.report.toPlainText()
-    assert "Brier flipped" in page.report.toPlainText()
+    window.validation.references.setChecked(model_kind == RESIDUAL_GP_MODEL_KIND)
+    window.validation.cross_button.click()
+    wait(lambda: window.validation.worker is None, timeout=60)
+    assert "18 gemeinsame Versuche" in window.validation.report.toPlainText()
+    assert "Brier flipped" in window.validation.report.toPlainText()
 
     target, live = campaign(tmp_path, plan, "Ecke", corner=True)
     archived = read_campaigns([target.directory], FILL_VERSION)
     np.testing.assert_array_equal(archived.features[:, 12:], np.tile(live.fill_values(), (6, 1)))
     dialog = RecommendationDialog(live, target.plan.snapshot["mesh_sha256"], "Ecke", window)
     comparisons = []
+    validations = []
     try:
         versions = (
             {RESIDUAL_VERSION, RESIDUAL_FILL_VERSION}
@@ -232,6 +236,7 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
             if model_kind == RESIDUAL_GP_MODEL_KIND:
                 assert GP_MODEL_KIND in model.metadata["validation"]["comparators"]
             comparisons.append(model.metadata["comparison"])
+            validations.append(model.metadata["validation"])
             dialog.select_model(entry)
             dialog.search.click()
             wait(lambda: dialog.worker is None)
@@ -250,7 +255,8 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
         (missing.campaign_id, r["trial_id"]) for r in missing.trials()
     }
     assert {tuple(key) for key in comparisons[0]["trial_ids"]} == common
-    assert sorted(comparisons[0]["test_parts_by_fold"]) == sorted(
+    assert validations[0]["test_parts_by_fold"] == validations[1]["test_parts_by_fold"]
+    assert sorted(validations[0]["test_parts_by_fold"]) == sorted(
         [store.plan.snapshot["mesh_sha256"]] for store in boxes
     )
     assert not errors

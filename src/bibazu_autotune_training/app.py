@@ -76,6 +76,7 @@ from .review import AngleCurve, ReviewPage
 from .runner import CAPTURE_STATES, ExperimentRunner
 from .storage import CampaignStore, inside
 from .training_page import TrainingPage
+from .validation_page import ValidationPage
 
 STATES = {
     "disconnected": "Nicht verbunden",
@@ -603,6 +604,11 @@ class TrainingWindow(QMainWindow):
             self,
         )
         self.pages.addTab(self.training, "Modelltraining")
+        self.validation = ValidationPage(self.output.text, self)
+        self.pages.addTab(self.validation, "Modellvalidierung")
+        self.training.models_saved.connect(self.validation.refresh_models)
+        self.training.busy_changed.connect(self.validation.set_training_busy)
+        self.validation.busy_changed.connect(self.training.set_validation_busy)
         self.settings.selection_changed.connect(self.update_selection)
         self.settings.inputs_changed.connect(self.invalidate_candidate)
         self.settings.results_changed.connect(
@@ -1571,6 +1577,7 @@ class TrainingWindow(QMainWindow):
             or self.pose_worker.isRunning()
             or (self.band_worker and self.band_worker.isRunning())
             or self.training.running()
+            or self.validation.running()
         ):
             event.ignore()
             QTimer.singleShot(200, self.finish_close)

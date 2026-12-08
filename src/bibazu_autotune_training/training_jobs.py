@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
-from bibazu_autotune.ml.artifacts import FLIP_MODEL_LABELS, GP_MODEL_KIND, RESIDUAL_GP_MODEL_KIND
+from bibazu_autotune.ml.artifacts import FLIP_MODEL_LABELS, RESIDUAL_GP_MODEL_KIND
 from bibazu_autotune.ml.features import (
     BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
@@ -17,7 +17,7 @@ from bibazu_autotune.ml.features import (
     RESIDUAL_VERSION,
 )
 
-from .physics_informed_features.training import train_and_save, validation_folds
+from .physics_informed_features.training import train_and_save
 
 
 @dataclass(frozen=True)
@@ -39,22 +39,17 @@ def _result(model_kind, version, get_path):
         )
 
 
-def run_training_jobs(dataset, names, directory, progress, *, folds=None, comparison=None):
+def run_training_jobs(dataset, names, directory, progress, *, comparison=None):
     version = dataset.feature_version
     if RESIDUAL_GP_MODEL_KIND in names and comparison is None:
-        folds, comparison = _comparison_data(dataset, folds)
-    kwargs = {
-        "folds": folds,
-        "comparison": comparison,
-        "include_gp_reference": GP_MODEL_KIND not in names,
-    }
+        comparison = _comparison_data(dataset)
     if len(names) == 1:
         model_kind, name = next(iter(names.items()))
         result = _result(
             model_kind,
             version,
             lambda: train_and_save(
-                dataset, name, directory, progress, model_kind=model_kind, **kwargs
+                dataset, name, directory, progress, model_kind=model_kind, comparison=comparison
             ),
         )
         return [result]
@@ -67,7 +62,12 @@ def run_training_jobs(dataset, names, directory, progress, *, folds=None, compar
     ) as pool:
         jobs = {
             pool.submit(
-                train_and_save, dataset, name, directory, model_kind=model_kind, **kwargs
+                train_and_save,
+                dataset,
+                name,
+                directory,
+                model_kind=model_kind,
+                comparison=comparison,
             ): model_kind
             for model_kind, name in names.items()
         }
@@ -80,15 +80,11 @@ def run_training_jobs(dataset, names, directory, progress, *, folds=None, compar
     return [results[kind] for kind in names]
 
 
-def _comparison_data(dataset, folds=None):
-    groups = np.asarray(dataset.groups)
-    if folds is None:
-        folds = validation_folds(dataset.features, np.asarray(dataset.labels), groups)
-    return folds, {
+def _comparison_data(dataset):
+    return {
         "id": uuid4().hex,
         "trial_ids": dataset.trial_ids,
         "mesh_sha256_by_trial": dataset.groups,
-        "test_parts_by_fold": [sorted(set(groups[test].tolist())) for _, test in folds],
     }
 
 
@@ -105,7 +101,7 @@ def run_paired_training(dataset, names, directory, progress):
         baseline_features = np.column_stack((baseline_features, dataset.features[:, -1]))
         baseline_version = RESIDUAL_VERSION
     baseline = replace(dataset, features=baseline_features, feature_version=baseline_version)
-    folds, comparison = _comparison_data(dataset)
+    comparison = _comparison_data(dataset)
     results = []
     for data in (baseline, dataset):
         version = data.feature_version
@@ -113,7 +109,7 @@ def run_paired_training(dataset, names, directory, progress):
         version_names = {kind: f"{name} · {version}" for kind, name in names.items()}
         results.extend(
             run_training_jobs(
-                data, version_names, directory, progress, folds=folds, comparison=comparison
+                data, version_names, directory, progress, comparison=comparison
             )
         )
     return results
