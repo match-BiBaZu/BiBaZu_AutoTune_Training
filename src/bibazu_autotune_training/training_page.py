@@ -41,6 +41,25 @@ from .physics_informed_features.training import validate_training_data
 from .training_jobs import run_paired_training, run_training_jobs
 
 
+def find_campaigns(root, *, recursive):
+    root = Path(root).resolve()
+    if not root.is_dir():
+        raise ValueError(f"Ordner nicht gefunden: {root}")
+    pending = [root]
+    campaigns = []
+    while pending:
+        directory = pending.pop()
+        if (directory / "campaign.json").is_file():
+            campaigns.append(directory)
+        elif recursive or directory == root:
+            # Campaign directories contain trial data. Only descend through grouping folders,
+            # and skip links so a folder scan stays in the chosen directory tree.
+            pending.extend(
+                path for path in directory.iterdir() if path.is_dir() and path.resolve() == path
+            )
+    return sorted(campaigns)
+
+
 class TrainingWorker(QThread):
     progress = pyqtSignal(str)
 
@@ -101,6 +120,18 @@ class TrainingPage(QWidget):
         form.addRow(RESIDUAL_LEARNING_LABEL, residual_model)
         form.addRow("Speicherordner", QLabel(str(model_directory())))
         layout.addLayout(form)
+        bulk_buttons = QHBoxLayout()
+        self.add_output = QPushButton("Alle aus Ausgabeordner hinzufügen")
+        self.add_output.setToolTip(
+            "Kampagnen direkt im Ausgabeordner unter „Versuche aufnehmen“ hinzufügen."
+        )
+        self.add_output.clicked.connect(self.add_from_output)
+        self.add_folder = QPushButton("Ordner mit Kampagnen auswählen …")
+        self.add_folder.setToolTip("Kampagnen im gewählten Ordner und seinen Unterordnern suchen.")
+        self.add_folder.clicked.connect(self.browse_folder)
+        bulk_buttons.addWidget(self.add_output)
+        bulk_buttons.addWidget(self.add_folder)
+        layout.addLayout(bulk_buttons)
         buttons = QHBoxLayout()
         self.add = QPushButton("Kampagnendateien auswählen …")
         self.add.clicked.connect(self.browse)
@@ -149,7 +180,36 @@ class TrainingPage(QWidget):
             str(start[-1] if start else self.campaign_directory()),
             "Kampagnen (campaign.json)",
         )
-        self.add_campaigns([Path(path).parent for path in paths])
+        self.add_campaigns(Path(path).parent for path in paths)
+
+    def add_from_output(self):
+        path = str(self.campaign_directory()).strip()
+        if path:
+            self.scan_campaigns(path, recursive=False)
+        else:
+            self.status.setText("Zuerst unter „Versuche aufnehmen“ einen Ausgabeordner einstellen.")
+
+    def browse_folder(self):
+        path = QFileDialog.getExistingDirectory(
+            self, "Ordner mit Kampagnen auswählen", str(self.campaign_directory())
+        )
+        if path:
+            self.scan_campaigns(path, recursive=True)
+
+    def scan_campaigns(self, path, *, recursive):
+        self.status.setText("Suche Kampagnen …")
+        self.start_worker(
+            lambda _progress: find_campaigns(path, recursive=recursive), self.show_found_campaigns
+        )
+
+    def show_found_campaigns(self, paths):
+        if not paths:
+            self.status.setText("Keine Kampagnen im Ordner gefunden.")
+        elif added := self.add_campaigns(paths):
+            count = "1 Kampagne" if added == 1 else f"{added} Kampagnen"
+            self.status.setText(f"{count} hinzugefügt. Jetzt Daten einlesen.")
+        else:
+            self.status.setText("Alle gefundenen Kampagnen stehen bereits in der Liste.")
 
     def add_open_campaign(self):
         path = self.current_campaign()
@@ -160,6 +220,7 @@ class TrainingPage(QWidget):
 
     def add_campaigns(self, paths):
         existing = set(self.selected_paths())
+        added = 0
         for path in paths:
             directory = Path(path).resolve()
             if directory not in existing:
@@ -167,8 +228,10 @@ class TrainingPage(QWidget):
                 item.setData(Qt.ItemDataRole.UserRole, directory)
                 self.campaigns.addItem(item)
                 existing.add(directory)
-        if paths:
+                added += 1
+        if added:
             self.invalidate()
+        return added
 
     def remove_selected(self):
         for item in self.campaigns.selectedItems():
@@ -189,6 +252,8 @@ class TrainingPage(QWidget):
             with QSignalBlocker(residual):
                 residual.setChecked(False)
         for widget in (
+            self.add_output,
+            self.add_folder,
             self.add,
             self.add_current,
             self.remove,

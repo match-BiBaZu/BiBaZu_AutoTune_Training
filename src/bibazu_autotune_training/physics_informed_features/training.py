@@ -8,6 +8,7 @@ from bibazu_autotune.ml.artifacts import (
     save_model,
 )
 from bibazu_autotune.ml.features import BASE_VERSION_BY_RESIDUAL
+from bibazu_autotune.ml.offset_coverage import OFFSET_TRAINING_SETUPS
 
 from ..training_registry import CLASSIFIERS
 
@@ -150,6 +151,11 @@ def train_and_save(
             ).tolist(),
             "validation": {"status": "unvalidated", "folds": 0},
             "part_names": {key: info["name"] for key, info in dataset.by_part.items()},
+            **(
+                {OFFSET_TRAINING_SETUPS: dataset.offset_training_setups}
+                if dataset.offset_training_setups
+                else {}
+            ),
             **({"scaling_defaults": dataset.scaling_defaults} if residual else {}),
             **({"comparison": comparison} if comparison is not None else {}),
             **(

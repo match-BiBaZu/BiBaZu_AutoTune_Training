@@ -18,7 +18,7 @@ from bibazu_autotune.ml.features import (
 
 from ..runner import parameters_match
 from ..storage import CampaignStore
-from .archived_geometry import campaign_fills
+from .archived_geometry import campaign_fills, campaign_offset_setup
 
 
 @dataclass(frozen=True)
@@ -33,6 +33,7 @@ class TrainingData:
     trial_ids: tuple[tuple[str, str], ...] = ()
     geometry_exclusions: tuple[tuple[str, str, str], ...] = ()
     scaling_defaults: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    offset_training_setups: tuple[dict, ...] = ()
 
     @property
     def counts(self):
@@ -73,6 +74,7 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
     with_fills = BASE_VERSION_BY_RESIDUAL.get(feature_version, feature_version) == FILL_VERSION
     rows, labels, groups = [], [], []
     trial_ids, geometry_exclusions, scaling_defaults = [], [], []
+    offset_training_setups = []
     seen, used = set(), []
     exclusions = Counter()
     by_part = {}
@@ -176,6 +178,12 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
             by_part.setdefault(part, {"name": part_name, "counts": Counter()})["counts"][label] += 1
         if len(rows) > used_before:
             used.append(store.campaign_id)
+            try:
+                offset_setup = campaign_offset_setup(store, part)
+            except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+                offset_setup = None  # Older archives can lack the evidence for an offset notice.
+            if offset_setup is not None and offset_setup not in offset_training_setups:
+                offset_training_setups.append(offset_setup)
             if residual:
                 missing = tuple(
                     key.removeprefix("pressure_scale_")
@@ -195,4 +203,5 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
         tuple(trial_ids),
         tuple(geometry_exclusions),
         tuple(scaling_defaults),
+        tuple(offset_training_setups),
     )

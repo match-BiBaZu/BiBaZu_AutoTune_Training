@@ -95,6 +95,43 @@ def test_window_starts_offline_and_has_five_workspaces(training_window, tmp_path
     assert not errors
 
 
+def test_model_training_adds_campaigns_from_output_or_archive(
+    training_window, tmp_path, monkeypatch
+):
+    window, wait, errors = training_window
+    output = tmp_path / "configured-output"
+    archive = output / "OLD"
+    first, second = output / "first", output / "second"
+    archived = archive / "group" / "archived"
+    for campaign in (first, second, archived):
+        campaign.mkdir(parents=True)
+        (campaign / "campaign.json").touch()
+    (output / "unrelated").mkdir()
+    window.output.setText(str(output))
+    page = window.training
+
+    page.add_output.click()
+    wait(lambda: page.worker is None)
+    assert page.selected_paths() == (first, second)
+    assert "2 Kampagnen hinzugefügt" in page.status.text()
+    assert page.inspect_button.isEnabled()
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(archive))
+    page.add_folder.click()
+    wait(lambda: page.worker is None)
+    assert page.selected_paths() == (first, second, archived)
+
+    page.add_output.click()
+    wait(lambda: page.worker is None)
+    assert page.selected_paths() == (first, second, archived)
+    assert "bereits in der Liste" in page.status.text()
+
+    page.campaigns.item(1).setSelected(True)
+    page.remove.click()
+    assert page.selected_paths() == (first, archived)
+    assert not errors
+
+
 def test_resume_dialog_shows_camera_difference_and_continues(
     training_window, tmp_path, monkeypatch
 ):

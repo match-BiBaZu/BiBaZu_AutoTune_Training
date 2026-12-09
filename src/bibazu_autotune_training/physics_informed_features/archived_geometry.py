@@ -7,9 +7,10 @@ from pathlib import Path
 
 import numpy as np
 import yaml
-from bibazu_autotune.analytical_model import resolve_turn
+from bibazu_autotune.analytical_model import ModelConfiguration, NozzleMount, resolve_turn
 from bibazu_autotune.geometry import analyze_stl
 from bibazu_autotune.ml.material_fill import material_fills
+from bibazu_autotune.ml.offset_coverage import is_20x20_support, offset_training_setup
 from bibazu_autotune.orientation_animation import rotate
 from bibazu_autotune.trial_context import normalize_quaternion
 
@@ -130,12 +131,9 @@ def _recorded_turn(context, candidate, mount_axis, config):
     return turn
 
 
-def campaign_fills(store, config):
-    plan = store.plan
-    snapshot = plan.snapshot
-    if config.manual_axis and snapshot["configuration"].get("manual_angle_deg") is None:
-        config = replace(config, manual_axis=None)
-    context = dict(plan.context or {})
+def _campaign_mesh(store):
+    snapshot = store.plan.snapshot
+    context = store.plan.context or {}
     mesh_path, digest = _asset(store, "mesh")
     analysis = analyze_stl(mesh_path, snapshot.get("import_unit", "mm"))
     if (
@@ -144,6 +142,16 @@ def campaign_fills(store, config):
         or context.get("mesh_sha256") not in (None, "", digest)
     ):
         raise ValueError("STL-Inhaltshash widerspricht der archivierten Konfiguration.")
+    return analysis
+
+
+def campaign_fills(store, config):
+    plan = store.plan
+    snapshot = plan.snapshot
+    if config.manual_axis and snapshot["configuration"].get("manual_angle_deg") is None:
+        config = replace(config, manual_axis=None)
+    context = dict(plan.context or {})
+    analysis = _campaign_mesh(store)
     normal, mount_axis = _recorded_mount(plan)
     source = context.get("source_quaternion_xyzw")
     if source is None:
@@ -176,3 +184,51 @@ def campaign_fills(store, config):
     context["source_quaternion_xyzw"] = list(normalize_quaternion(source))
     turn = _recorded_turn(context, snapshot["candidate"], mount_axis, config)
     return material_fills(analysis, context["source_quaternion_xyzw"], normal, turn)
+
+
+def campaign_offset_setup(store, part_hash):
+    plan = store.plan
+    snapshot = plan.snapshot
+    settings = snapshot["configuration"]
+    candidate = snapshot["candidate"]
+    impact = candidate["impact"]
+    if impact.get("offset_strategy", settings.get("offset_strategy")) != "relative":
+        return None
+    fraction = impact.get("offset_inset_fraction", settings.get("offset_inset_fraction"))
+    if (
+        isinstance(fraction, bool)
+        or not isinstance(fraction, (int, float))
+        or not 0 <= fraction <= 0.5
+    ):
+        return None
+    config = ModelConfiguration(
+        contact_tolerance_m=settings.get("contact_tolerance_m", 1e-6),
+        manual_axis=settings.get("manual_axis"),
+        manual_angle_deg=settings.get("manual_angle_deg") or 90.0,
+    )
+    context = plan.context
+    source = normalize_quaternion(context["source_quaternion_xyzw"])
+    mount = NozzleMount(**(candidate.get("mount") or snapshot["candidate_mount"]))
+    normal, mount_axis = _recorded_mount(plan)
+    turn = _recorded_turn(context, candidate, mount_axis, config)
+    if turn.axis not in ("y", "z") or mount.normal_axis != normal:
+        return None
+    array = plan.parameters["arrays"][plan.array_index - 1]
+    active = tuple(i for i, enabled in enumerate(array["nozzles_enabled"], 1) if enabled)
+    standing = False
+    if turn.axis == "y" and turn.signed_angle_deg < 0:
+        try:
+            vertices_m = _campaign_mesh(store).vertices_m
+            standing = is_20x20_support(vertices_m, source, normal, config.contact_tolerance_m)
+        except (OSError, ValueError, TypeError):
+            pass  # The archived pose can still support the exact part.
+    return offset_training_setup(
+        part_hash,
+        source,
+        turn,
+        mount,
+        active,
+        fraction,
+        offset_mm=array["offset_mm"],
+        standing_20x20=standing,
+    )

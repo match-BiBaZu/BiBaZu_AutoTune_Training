@@ -552,9 +552,12 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
 
 ## 5. Flipklassifikatoren trainieren
 
-1. Unter **Modelltraining** mehrere `campaign.json` auswählen. Über **Kampagne
-   aus Datenprüfung hinzufügen** lässt sich auch die dort geöffnete Kampagne
-   zur Liste hinzufügen. Kampagnen verschiedener Bauteile ergeben einen gemeinsamen Datensatz.
+1. Unter **Modelltraining** mit **Alle aus Ausgabeordner hinzufügen** die Kampagnen
+   direkt im eingestellten Ausgabeordner übernehmen. **Ordner mit Kampagnen auswählen …**
+   durchsucht auch Unterordner, etwa in einem Archiv. Einzelne `campaign.json`-Dateien
+   oder die unter **Daten prüfen** geöffnete Kampagne lassen sich ebenfalls hinzufügen.
+   Markierte Einträge über **Auswahl entfernen** aus der Trainingsliste nehmen.
+   Kampagnen verschiedener Bauteile ergeben einen gemeinsamen Datensatz.
 2. Unter **Merkmalsatz** Physik, Physik mit STL-Füllgraden,
    **Ohne analytischen Druck · 11 Merkmale** oder **Physik und STL-Füllgrade als Paar
    trainieren** wählen.
@@ -576,7 +579,7 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    oder `overflipped`) im gesamten ausgewählten Datensatz. Pro Bauteil kann die
    Klassenverteilung unterschiedlich sein. Bei zwei vorhandenen Klassen weist AutoTune
    die unbeobachtete Klasse als fehlende Schätzung aus. Für beide Gaußprozess-Modelle sind
-   höchstens 2.500 verwendbare Versuche pro Lauf möglich. Größere Datensätze erhöhen
+   höchstens 5.000 verwendbare Versuche pro Lauf möglich. Größere Datensätze erhöhen
    die Trainingsdauer und den Speicherbedarf der Gaußprozess-Modelle.
    Nach Änderungen in der Datenprüfung die Daten erneut einlesen.
    Für den **Residual-Gaußprozess (OvR)** unter **Residual Learning** die
@@ -586,7 +589,7 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    Am Referenzdruck startet das Dreiklassenmodell bei 50 % `not_flipped`,
    49 % `flipped` und 1 % `overflipped`. Die gelabelten Einzelversuche korrigieren
    diese Ausgangswerte für die vollständige Zieldrehung. Das Trainingslimit
-   beträgt 2.500 Versuche.
+   beträgt 5.000 Versuche.
 4. In AutoTune das Werkstück und seine Posen wählen und direkt **ML-Empfehlung …**
    öffnen. Im Dialog Aufbau und Bandgeschwindigkeit wählen, das Modell auswählen
    und das gewünschte Raster bewerten.

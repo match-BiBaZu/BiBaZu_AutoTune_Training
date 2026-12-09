@@ -7,7 +7,10 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
-from bibazu_autotune.analytical_model import ModelConfiguration
+import trimesh
+from bibazu_autotune.analytical_model import AnalyticalModel, ModelConfiguration
+from bibazu_autotune.candidate_transfer import candidate_setup_parameters
+from bibazu_autotune.geometry import analyze_stl
 from bibazu_autotune.ml.artifacts import (
     DEEP_MLP_MODEL_KIND,
     FLIP_CLASSES,
@@ -28,12 +31,14 @@ from bibazu_autotune.ml.artifacts import (
     save_model,
 )
 from bibazu_autotune.ml.features import (
+    FEATURES,
     NO_ANALYTICAL_PRESSURE_VERSION,
     RESIDUAL_VERSION,
     FeatureContext,
     context_from_snapshot,
 )
 from bibazu_autotune.ml.grid_heatmap import point_summary
+from bibazu_autotune.ml.offset_coverage import OFFSET_TRAINING_SETUPS
 from bibazu_autotune.ml.recommendation import RecommendationDialog
 from bibazu_autotune.ml.search import GridRange, score_grid
 from bibazu_autotune.trial_context import manual_context
@@ -122,6 +127,53 @@ def save_example(store, point, label, *, confirmed=True, reviewed=False, exclude
     )
     if reviewed or excluded:
         store.annotate(trial_id, label, excluded, "Im Prüfvideo beurteilt")
+
+
+def test_export_offset_coverage_from_the_campaigns_used_in_training(plan_assets, tmp_path):
+    plan, _ = plan_assets
+    mesh = tmp_path / "standing.stl"
+    trimesh.creation.box(extents=[20, 20, 30]).export(mesh)
+    analysis = analyze_stl(mesh, density=1200)
+    context = manual_context(
+        "Quader",
+        analysis.sha256,
+        [0, 0, 0, 1],
+        [0, -(2**-0.5), 0, 2**-0.5],
+        rotation_axis="y",
+        signed_angle_deg=-90,
+    )
+    campaign_paths = []
+    for fraction in (0.1, 0, 0.05):
+        config = ModelConfiguration(distance_m=0.0174, offset_inset_fraction=fraction)
+        candidate = AnalyticalModel().evaluate(analysis, context, plan.parameters, config)[0]
+        parameters = candidate_setup_parameters(plan.parameters, candidate)
+        campaign = replace(
+            plan,
+            context=context,
+            parameters=parameters,
+            pulse=SweepRange(100, 100, 10),
+            repetitions=1,
+            snapshot={
+                "mesh_sha256": analysis.sha256,
+                "import_unit": "mm",
+                "configuration": asdict(config),
+                "material": asdict(analysis.material),
+                "candidate": asdict(candidate),
+            },
+        )
+        store = CampaignStore.create(tmp_path / "campaigns", campaign, assets={"mesh": mesh})
+        for point, label in zip(campaign.points(), ("not_flipped", "flipped"), strict=True):
+            save_example(store, point, label, excluded=fraction == 0.05)
+        campaign_paths.append(store.directory)
+
+    data = read_campaigns(campaign_paths)
+    offset_column = [name for name, _ in FEATURES].index("offset_mm")
+    assert data.features[:, offset_column].tolist() == [5.6, 5.6, 4.5, 4.5]
+    artifact = train_and_save(data, "Offsetvergleich", tmp_path / "models")
+    setups = read_metadata(artifact)[OFFSET_TRAINING_SETUPS]
+    assert [setup["inset_fraction"] for setup in setups] == [0.1, 0]
+    assert [setup["offset_mm"] for setup in setups] == [5.6, 4.5]
+    assert all(setup["standing_20x20"] and setup["signed_angle_deg"] == -90 for setup in setups)
 
 
 def test_train_four_parts_and_use_the_model_on_another_geometry(plan_assets, tmp_path):
