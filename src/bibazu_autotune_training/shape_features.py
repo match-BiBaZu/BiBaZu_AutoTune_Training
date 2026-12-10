@@ -229,20 +229,29 @@ def radial_distances(slices, volume, axis):
 
 def mesh_axis(analysis, context, candidate):
     mechanics = candidate.get("mechanics") or {}
-    edge = np.asarray(mechanics.get("edge_m"), dtype=float)
     center = np.asarray(candidate.get("center_m"), dtype=float)
-    if edge.shape != (2, 3) or center.shape != (3,):
+    if center.shape != (3,) or not np.isfinite(center).all():
         return None
-    if not np.isfinite(edge).all() or not np.isfinite(center).all():
-        return None
-    length = np.linalg.norm(edge[1] - edge[0])
-    if length <= 0:
-        return None
+    if mechanics.get("edge_m") is None:
+        pivot = np.asarray(mechanics.get("pivot_m"), dtype=float)
+        axis = (candidate.get("turn") or {}).get("axis")
+        if pivot.shape != (3,) or not np.isfinite(pivot).all() or axis not in ("x", "y", "z"):
+            return None
+        axis_direction = np.eye(3)["xyz".index(axis)]
+    else:
+        edge = np.asarray(mechanics["edge_m"], dtype=float)
+        if edge.shape != (2, 3) or not np.isfinite(edge).all():
+            return None
+        pivot = edge[0]
+        direction = edge[1] - pivot
+        length = np.linalg.norm(direction)
+        if length <= 0:
+            return None
+        axis_direction = direction / length
     rotation = quaternion_matrix(context.get("source_quaternion_xyzw"))
-    # Both archived points and the archived center share the oriented chute frame.
-    pivot_mm = ((edge[0] - center) @ rotation + analysis.geometry.center_m) * 1000
-    direction = (edge[1] - edge[0]) @ rotation / length
-    return pivot_mm, direction
+    # The archived pivot and center share the oriented chute frame.
+    pivot_mm = ((pivot - center) @ rotation + analysis.geometry.center_m) * 1000
+    return pivot_mm, axis_direction @ rotation
 
 
 def campaign_shape_features(store):

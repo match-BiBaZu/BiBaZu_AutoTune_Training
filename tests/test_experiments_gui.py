@@ -5,9 +5,16 @@ import time
 from types import SimpleNamespace
 
 import pytest
+import trimesh
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from bibazu_autotune.geometry import analyze_stl
+from bibazu_autotune.ml.features import context_from_snapshot
+from bibazu_autotune.ml.material_fill import FILL_FEATURES
+from bibazu_autotune.orientation_animation import rotate
+from bibazu_autotune.trial_context import manual_context
+from bibazu_autotune.workpiece import WorkpieceSelection
 from PyQt6.QtCore import QEvent, QSettings, Qt, QTimer
 from PyQt6.QtGui import QKeyEvent
 from PyQt6.QtTest import QTest
@@ -17,6 +24,8 @@ from training_test_support import prepare
 from bibazu_autotune_training.app import TrainingWindow
 from bibazu_autotune_training.dataset import DatasetReader
 from bibazu_autotune_training.demo import DemoVision
+from bibazu_autotune_training.physics_informed_features.archived_geometry import campaign_fills
+from bibazu_autotune_training.shape_features import mesh_axis
 from bibazu_autotune_training.storage import CampaignStore
 
 
@@ -705,4 +714,53 @@ def test_impulse_grid_has_pressure_references_and_survives_candidate_selection(
     window.settings.model_panel.fields["spread_angle_deg"][0].setValue(1)
     assert window.reference_table.rowCount() == 0
     assert window.candidate is None
+    assert not errors
+
+
+def test_point_contact_survives_training_campaign_archive(training_window, tmp_path):
+    window, wait, errors = training_window
+    mesh = tmp_path / "cylinder.stl"
+    trimesh.creation.cylinder(radius=10, height=80, sections=64).export(mesh)
+    window.settings.density.setText("1200")
+    analysis = analyze_stl(mesh, density=1200)
+    source = rotate([0, 0, 0, 1], "y", 90)
+    context = manual_context(
+        mesh.stem,
+        analysis.sha256,
+        source,
+        rotate(source, "y", 90),
+        rotation_axis="y",
+        signed_angle_deg=90,
+    )
+    window.settings.accept_selection(WorkpieceSelection(context, mesh, "mm", analysis))
+    for row in window.editor.rows:
+        row["pulse_duration_ms"].setValue(500)
+    for control in window.pulses[:2]:
+        control.setValue(500)
+    window.settings.calculate_model()
+    wait(lambda: window.settings.model_result is not None)
+    window.select_candidate()
+    assert window.candidate.mechanics.edge_m is None
+    window.observable.setChecked(True)
+    window.confirm_setup.setChecked(True)
+    window.connect_services()
+    wait(lambda: window.state == "ready")
+    window.create_campaign()
+    wait(lambda: window.state == "gate")
+
+    store = CampaignStore(window.campaign_path)
+    plan = store.plan
+    snapshot = plan.snapshot
+    candidate = snapshot["candidate"]
+    assert candidate["mechanics"]["edge_m"] is None
+    assert candidate["turn"]["axis"] == "y"
+    pivot, direction = mesh_axis(analysis, plan.context, candidate)
+    assert pivot == pytest.approx((10, 0, 40))
+    assert direction == pytest.approx((0, 1, 0))
+    features = context_from_snapshot(snapshot, plan.parameters, plan.array_index)
+    expected = snapshot["analytical_by_duration"]["500"]["pressure"]["gauge_pa"] / 100
+    assert features.analytical_gauge(500) == pytest.approx(expected)
+    fills = campaign_fills(store, features.configuration)
+    assert len(fills) == len(FILL_FEATURES)
+    assert all(0 <= fill <= 1 for fill in fills)
     assert not errors
