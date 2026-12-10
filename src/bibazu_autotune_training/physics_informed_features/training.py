@@ -4,7 +4,7 @@ import numpy as np
 from bibazu_autotune.ml.artifacts import (
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
-    RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_MODEL_KINDS,
     save_model,
 )
 from bibazu_autotune.ml.features import BASE_VERSION_BY_RESIDUAL
@@ -16,10 +16,10 @@ from ..training_registry import CLASSIFIERS
 def validate_training_data(dataset, model_kinds):
     dataset.validate()
     if (
-        RESIDUAL_GP_MODEL_KIND in model_kinds
+        RESIDUAL_MODEL_KINDS.intersection(model_kinds)
         and dataset.feature_version not in BASE_VERSION_BY_RESIDUAL
     ):
-        raise ValueError("Für den Residual-GP die Kampagnen mit SPS-Referenzdruck einlesen.")
+        raise ValueError("Für Residual Learning die Kampagnen mit SPS-Referenzdruck einlesen.")
     for model_kind in model_kinds:
         spec = CLASSIFIERS.get(model_kind)
         if spec is None:
@@ -129,7 +129,7 @@ def train_and_save(
     if dataset.trial_ids and len(dataset.trial_ids) != len(labels):
         raise ValueError("Versuchskennungen und Trainingszeilen passen nicht zusammen.")
     feature_version = dataset.feature_version
-    residual = model_kind == RESIDUAL_GP_MODEL_KIND
+    residual = model_kind in RESIDUAL_MODEL_KINDS
     if not residual and feature_version in BASE_VERSION_BY_RESIDUAL:
         features = features[:, :-1]
         feature_version = BASE_VERSION_BY_RESIDUAL[feature_version]

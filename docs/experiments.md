@@ -581,14 +581,18 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    höchstens 5.000 verwendbare Versuche pro Lauf möglich. Größere Datensätze erhöhen
    die Trainingsdauer und den Speicherbedarf der Gaußprozess-Modelle.
    Nach Änderungen in der Datenprüfung die Daten erneut einlesen.
-   Für den **Residual-Gaußprozess (OvR)** unter **Residual Learning** die
-   Modellauswahl vor dem Einlesen setzen. Das Modell ergänzt den SPS-Referenzdruck
-   der ersten Kippkante, berechnet mit den Druckskalierungskoeffizienten der
-   Kampagne. Bei älteren Archiven nennt der Bericht verwendete Standardwerte.
-   Am Referenzdruck startet das Dreiklassenmodell bei 50 % `not_flipped`,
+   Modelle unter **Residual Learning** vor dem Einlesen auswählen. Das Training
+   ergänzt den SPS-Referenzdruck der ersten Kippkante, berechnet mit den
+   Druckskalierungskoeffizienten der Kampagne. Bei älteren Archiven nennt der
+   Bericht verwendete Standardwerte.
+   Am Referenzdruck liefert der Physik-Prior 50 % `not_flipped`,
    49 % `flipped` und 1 % `overflipped`. Die gelabelten Einzelversuche korrigieren
-   diese Ausgangswerte für die vollständige Zieldrehung. Das Trainingslimit
-   beträgt 5.000 Versuche.
+   diese Ausgangswerte für die vollständige Zieldrehung. Für den
+   **Residual-Gaußprozess (OvR)** beträgt das Trainingslimit 5.000 Versuche.
+   Das **Residual-MLP (2 Schichten)** verwendet denselben Physik-Prior und lernt
+   mit 32 und 16 Neuronen Korrekturen pro Klasse. Dazu addiert es die gelernten
+   Korrekturen zu den mit 0,5 gewichteten logarithmierten Prior-Wahrscheinlichkeiten.
+   Softmax ergibt daraus die endgültigen Klassenwahrscheinlichkeiten.
 4. In AutoTune das Werkstück und seine Posen wählen und direkt **ML-Empfehlung …**
    öffnen. Im Dialog Aufbau und Bandgeschwindigkeit wählen, das Modell auswählen
    und das gewünschte Raster bewerten.
@@ -605,8 +609,8 @@ archivierten Analysezustand mit der aktuellen gemeinsamen Formel berechnet.
 lässt den analytischen Überdruck weg. SPS-Solldruck, Impulsdauer sowie Geometrie-
 und Prozessmerkmale bleiben Eingaben. Damit lassen sich auch sonst geeignete
 Kampagnen ohne archivierte Konfiguration für die Druckberechnung verwenden.
-Die Modelle unter **Physics-Informed Features** stehen zur Auswahl. Der
-**Residual-Gaußprozess (OvR)** braucht den SPS-Referenzdruck und ist bei diesem
+Die Modelle unter **Physics-Informed Features** stehen zur Auswahl. Die Modelle
+unter **Residual Learning** brauchen den SPS-Referenzdruck und sind bei diesem
 Merkmalsatz deaktiviert. AutoTune bewertet das Raster mit einem so trainierten
 Modell ohne analytische Druckberechnung und zeigt in **Analytisch [mbar]** `—` an.
 
@@ -637,8 +641,10 @@ Unter **Modellvalidierung** lassen sich gespeicherte Modelle auswählen und unab
 - **Kreuzvalidierung starten** liest den gespeicherten Trainingsdatensatz und hält in bis zu
   fünf Falten vollständige Bauteile anhand des STL-Hashes zurück. Ein Modellpaar für Physik
   und STL-Füllgrade verwendet dieselben Versuchs-IDs und Testwerkstücke. **Referenzmodelle
-  des Residual-GPs mitprüfen** ergänzt den bestehenden OvR-GP und den Probit-GP mit Mittelwert
-  null auf denselben Falten. Bei älteren Modellen stehen bereits gespeicherte Berichte zur
+  für Residual Learning mitprüfen** ergänzt für den Residual-GP den bestehenden OvR-GP
+  und den Probit-GP mit Mittelwert null. Beim Residual-MLP ergänzt es das Netz mit
+  Physikgewicht 0 und 1 sowie den Residual-GP, jeweils auf denselben Falten.
+  Bei älteren Modellen stehen bereits gespeicherte Berichte zur
   Verfügung.
 - **Externe Prüfung starten** lädt das fertige Modell, berechnet Vorhersagen für separat
   ausgewählte Kampagnen und bewertet die Versuche an neuen Bauteilen. Die Seite weist aus,

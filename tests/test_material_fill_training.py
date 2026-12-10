@@ -16,6 +16,8 @@ from bibazu_autotune.ml.artifacts import (
     GP_MODEL_KIND,
     RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_MLP_MODEL_KIND,
+    RESIDUAL_MODEL_KINDS,
     load_model,
 )
 from bibazu_autotune.ml.features import (
@@ -191,7 +193,9 @@ def test_reconstruct_archived_sources(tmp_path, plan_assets, evidence):
     assert tuple(data.features[0, 12:]) == live.fill_values()
 
 
-@pytest.mark.parametrize("model_kind", [RANDOM_FOREST_MODEL_KIND, RESIDUAL_GP_MODEL_KIND])
+@pytest.mark.parametrize(
+    "model_kind", [RANDOM_FOREST_MODEL_KIND, RESIDUAL_GP_MODEL_KIND, RESIDUAL_MLP_MODEL_KIND]
+)
 def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, model_kind):
     window, wait, errors = training_window
     plan, _ = plan_assets
@@ -227,7 +231,7 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
     try:
         versions = (
             {RESIDUAL_VERSION, RESIDUAL_FILL_VERSION}
-            if model_kind == RESIDUAL_GP_MODEL_KIND
+            if model_kind in RESIDUAL_MODEL_KINDS
             else {FEATURE_VERSION, FILL_VERSION}
         )
         assert {entry.feature_version for entry in dialog.catalog} == versions

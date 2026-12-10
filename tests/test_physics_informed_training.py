@@ -24,6 +24,8 @@ from bibazu_autotune.ml.artifacts import (
     RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
     RESIDUAL_LEARNING_LABEL,
+    RESIDUAL_MLP_MODEL_KIND,
+    RESIDUAL_MODEL_KINDS,
     TRAINING_SNAPSHOT_FILENAME,
     load_model,
     read_metadata,
@@ -429,10 +431,11 @@ def test_training_without_analytical_pressure(training_window, plan_assets, tmp_
 
     monkeypatch.setattr(FeatureContext, "analytical_gauge", unexpected_pressure_calculation)
     page = window.training
-    residual = page.model_checkboxes[RESIDUAL_GP_MODEL_KIND]
-    residual.setChecked(True)
+    residual_options = [page.model_checkboxes[kind] for kind in RESIDUAL_MODEL_KINDS]
+    for option in residual_options:
+        option.setChecked(True)
     page.feature_mode.setCurrentIndex(page.feature_mode.findData(NO_ANALYTICAL_PRESSURE_VERSION))
-    assert not residual.isEnabled() and not residual.isChecked()
+    assert all(not option.isEnabled() and not option.isChecked() for option in residual_options)
     page.add_campaigns(paths)
     page.inspect_button.click()
     wait(lambda: page.worker is None)
@@ -605,7 +608,7 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
         FOUR_LAYER_MLP_MODEL_KIND,
         ORDINAL_MLP_MODEL_KIND,
     )
-    assert set(page.model_checkboxes) == {*expected_kinds, RESIDUAL_GP_MODEL_KIND}
+    assert set(page.model_checkboxes) == {*expected_kinds, *RESIDUAL_MODEL_KINDS}
     page.name.setText("Vergleich")
     for kind in expected_kinds:
         page.model_checkboxes[kind].setChecked(True)
@@ -713,6 +716,7 @@ def test_residual_training_compares_both_angles_on_shared_trials(
     page = window.training
     assert RESIDUAL_LEARNING_LABEL in {label.text() for label in page.findChildren(QLabel)}
     page.model_checkboxes[RESIDUAL_GP_MODEL_KIND].setChecked(True)
+    page.model_checkboxes[RESIDUAL_MLP_MODEL_KIND].setChecked(True)
     page.add_campaigns([source.directory for source in [*sources, overflow]])
     page.inspect_button.click()
     wait(lambda: page.worker is None)
@@ -734,6 +738,7 @@ def test_residual_training_compares_both_angles_on_shared_trials(
     assert "180° · 6 Versuche · 2 Werkstücke" in report
     assert report.count("Residual-GP gegenüber m = 0") == 2
     assert "Bestehender OvR-GP" in report
+    assert all(f"λ = {weight}" in report for weight in ("0", "0,5", "1"))
 
     context = context_from_snapshot(
         scaled.plan.snapshot, scaled.plan.parameters, scaled.plan.array_index
@@ -746,6 +751,11 @@ def test_residual_training_compares_both_angles_on_shared_trials(
         }
         gp, residual = models[GP_MODEL_KIND], models[RESIDUAL_GP_MODEL_KIND]
         assert gp.metadata["comparison"] == residual.metadata["comparison"]
+        mlp = models[RESIDUAL_MLP_MODEL_KIND]
+        assert mlp.metadata["prior_weight"] == mlp.estimator.prior_weight == 0.5
+        assert mlp.metadata["comparison"] == residual.metadata["comparison"]
+        assert mlp.feature_version == RESIDUAL_VERSION
+        np.testing.assert_allclose(mlp.probabilities(page.dataset.features).sum(axis=1), 1)
         comparison = residual.metadata["comparison"]
         assert len(residual.metadata["validation"]["test_parts_by_fold"]) == 4
         assert gp.metadata["validation"]["test_parts_by_fold"] == (
@@ -755,25 +765,37 @@ def test_residual_training_compares_both_angles_on_shared_trials(
         gp_report.pop("checked_utc")
         assert residual.metadata["validation"]["comparators"][GP_MODEL_KIND] == gp_report
         assert comparison["trial_ids"] == [list(key) for key in page.dataset.trial_ids]
+        mlp_report = mlp.metadata["validation"]
+        mlp_references = mlp_report["comparators"]
+        assert set(mlp_references) == {"residual_mlp_0", "residual_mlp_1", RESIDUAL_GP_MODEL_KIND}
+        assert mlp_references["residual_mlp_0"]["prior_weight"] == 0
+        assert mlp_references["residual_mlp_1"]["prior_weight"] == 1
+        for variant in (mlp_report, *mlp_references.values()):
+            assert variant["test_parts_by_fold"] == gp_report["test_parts_by_fold"]
         for variant in (
             gp.metadata["validation"],
             residual.metadata["validation"],
             residual.metadata["validation"]["comparators"]["zero_mean_probit"],
+            mlp_report,
+            *mlp_references.values(),
         ):
             for angle in ("90", "180"):
                 result = variant["by_angle"][angle]
                 assert result["status"] == "validated"
                 assert result["trials"] == 6 and result["parts"] == 2
                 assert np.asarray(result["confusion_matrix"]).sum() == 6
-        entry = next(entry for entry in dialog.catalog if entry.feature_version == RESIDUAL_VERSION)
-        dialog.select_model(entry)
-        assert RESIDUAL_LEARNING_LABEL in dialog.model_summary.toolTip()
-        dialog.search.click()
-        wait(lambda: dialog.worker is None)
-        point = dialog.grid.rows[0]
-        gauge = context.analytical_gauge(point.pulse_duration_ms)
-        assert point.reference_sps_mbar == pytest.approx(gauge * 2 + 12.34)
-        assert set(point.probabilities) == set(FLIP_CLASSES)
+        for model in (residual, mlp):
+            entry = next(
+                item for item in dialog.catalog if item.path.name == model.metadata["model_id"]
+            )
+            dialog.select_model(entry)
+            assert RESIDUAL_LEARNING_LABEL in dialog.model_summary.toolTip()
+            dialog.search.click()
+            wait(lambda: dialog.worker is None)
+            point = dialog.grid.rows[0]
+            gauge = context.analytical_gauge(point.pulse_duration_ms)
+            assert point.reference_sps_mbar == pytest.approx(gauge * 2 + 12.34)
+            assert set(point.probabilities) == set(FLIP_CLASSES)
     finally:
         dialog.close()
     assert not errors

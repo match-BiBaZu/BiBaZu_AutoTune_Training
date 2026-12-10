@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
-from bibazu_autotune.ml.artifacts import FLIP_MODEL_LABELS, RESIDUAL_GP_MODEL_KIND
+from bibazu_autotune.ml.artifacts import FLIP_MODEL_LABELS, RESIDUAL_MODEL_KINDS
 from bibazu_autotune.ml.features import (
     BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
@@ -29,7 +29,7 @@ class TrainingResult:
 
 
 def _result(model_kind, version, get_path):
-    if model_kind != RESIDUAL_GP_MODEL_KIND:
+    if model_kind not in RESIDUAL_MODEL_KINDS:
         version = BASE_VERSION_BY_RESIDUAL.get(version, version)
     try:
         return TrainingResult(model_kind, path=get_path(), feature_version=version)
@@ -41,7 +41,7 @@ def _result(model_kind, version, get_path):
 
 def run_training_jobs(dataset, names, directory, progress, *, comparison=None):
     version = dataset.feature_version
-    if RESIDUAL_GP_MODEL_KIND in names and comparison is None:
+    if RESIDUAL_MODEL_KINDS.intersection(names) and comparison is None:
         comparison = _comparison_data(dataset)
     if len(names) == 1:
         model_kind, name = next(iter(names.items()))

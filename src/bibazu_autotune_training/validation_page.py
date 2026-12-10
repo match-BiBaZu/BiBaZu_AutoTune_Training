@@ -6,6 +6,7 @@ from bibazu_autotune.ml.artifacts import (
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_MODEL_KINDS,
     TRAINING_SNAPSHOT_FILENAME,
     model_directory,
     read_metadata,
@@ -129,7 +130,7 @@ class ValidationPage(QWidget):
         self.refresh_button.clicked.connect(lambda: self.refresh_models())
         self.cross_button = QPushButton("Kreuzvalidierung starten")
         self.cross_button.clicked.connect(self.cross_validate)
-        self.references = QCheckBox("Referenzmodelle des Residual-GPs mitprüfen")
+        self.references = QCheckBox("Referenzmodelle für Residual Learning mitprüfen")
         row = QHBoxLayout()
         for widget in (self.refresh_button, self.cross_button, self.references):
             row.addWidget(widget)
@@ -237,7 +238,7 @@ class ValidationPage(QWidget):
         )
         self.references.setEnabled(
             editable
-            and any(self.metadata[p]["model_kind"] == RESIDUAL_GP_MODEL_KIND for p in has_snapshot)
+            and any(self.metadata[p]["model_kind"] in RESIDUAL_MODEL_KINDS for p in has_snapshot)
         )
         for widget in (self.add, self.remove, self.refresh_button, self.models, self.campaigns):
             widget.setEnabled(editable)
@@ -249,17 +250,25 @@ class ValidationPage(QWidget):
         for path, model in zip(paths, models, strict=True):
             kind = FLIP_MODEL_LABELS[model["model_kind"]]
             lines = [f"{model.get('name', kind)} · {model['feature_version']}"]
+            if isinstance(weight := model.get("prior_weight"), (int, float)):
+                lines.append(f"Physikgewicht λ = {weight:g}".replace(".", ","))
             if not (path / TRAINING_SNAPSHOT_FILENAME).is_file():
                 lines.append("Für eine neue Kreuzvalidierung wird ein Trainingsdatensatz benötigt.")
             for key, title in CHECKS.items():
                 lines.append(report_text(title, model.get(key, {}), model.get("part_names", {})))
             comparators = model.get("validation", {}).get("comparators", {})
-            for key, title in (
-                ("zero_mean_probit", "Probit-GP mit m = 0"),
-                (GP_MODEL_KIND, "Bestehender OvR-GP"),
-            ):
-                if key in comparators:
-                    lines.append(report_text(title, comparators[key], model.get("part_names", {})))
+            titles = {
+                "zero_mean_probit": "Probit-GP mit m = 0",
+                GP_MODEL_KIND: "Bestehender OvR-GP",
+                RESIDUAL_GP_MODEL_KIND: FLIP_MODEL_LABELS[RESIDUAL_GP_MODEL_KIND],
+            }
+            for key, result in comparators.items():
+                title = titles.get(key)
+                if isinstance(weight := result.get("prior_weight"), (int, float)):
+                    label = f"{weight:g}".replace(".", ",")
+                    title = f"Residual-MLP · λ = {label}"
+                if title:
+                    lines.append(report_text(title, result, model.get("part_names", {})))
             zero_mean = comparators.get("zero_mean_probit", {}).get("by_angle", {})
             for angle, result in model.get("validation", {}).get("by_angle", {}).items():
                 baseline = zero_mean.get(angle, {})

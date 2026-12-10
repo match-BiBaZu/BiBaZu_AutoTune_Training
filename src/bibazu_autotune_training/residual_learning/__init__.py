@@ -7,3 +7,9 @@ def create_residual_gp(*, use_physics_prior=True):
     )
 
     return ResidualGaussianProcessClassifier(use_physics_prior=use_physics_prior)
+
+
+def create_residual_mlp(**parameters):
+    from bibazu_autotune.ml.residual_learning.neural_network import ResidualMLPClassifier
+
+    return ResidualMLPClassifier(**parameters)

@@ -7,8 +7,8 @@ from bibazu_autotune.ml.artifacts import (
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
     PHYSICS_INFORMED_FEATURES_LABEL,
-    RESIDUAL_GP_MODEL_KIND,
     RESIDUAL_LEARNING_LABEL,
+    RESIDUAL_MODEL_KINDS,
     model_directory,
 )
 from bibazu_autotune.ml.features import (
@@ -115,9 +115,14 @@ class TrainingPage(QWidget):
             model_options.addWidget(choice, row, column)
         model_options.setColumnStretch(3, 1)
         form.addRow(PHYSICS_INFORMED_FEATURES_LABEL, model_options)
-        residual_model = QCheckBox(FLIP_MODEL_LABELS[RESIDUAL_GP_MODEL_KIND])
-        self.model_checkboxes[RESIDUAL_GP_MODEL_KIND] = residual_model
-        form.addRow(RESIDUAL_LEARNING_LABEL, residual_model)
+        residual_options = QHBoxLayout()
+        for kind, label in FLIP_MODEL_LABELS.items():
+            if kind in RESIDUAL_MODEL_KINDS:
+                choice = QCheckBox(label)
+                self.model_checkboxes[kind] = choice
+                residual_options.addWidget(choice)
+        residual_options.addStretch()
+        form.addRow(RESIDUAL_LEARNING_LABEL, residual_options)
         form.addRow("Speicherordner", QLabel(str(model_directory())))
         layout.addLayout(form)
         bulk_buttons = QHBoxLayout()
@@ -160,7 +165,8 @@ class TrainingPage(QWidget):
         layout.addWidget(self.report, 2)
         self.name.textChanged.connect(self.update_controls)
         self.feature_mode.currentIndexChanged.connect(self.invalidate)
-        residual_model.toggled.connect(self.invalidate)
+        for kind in RESIDUAL_MODEL_KINDS:
+            self.model_checkboxes[kind].toggled.connect(self.invalidate)
         self.invalidate()
 
     def running(self):
@@ -246,11 +252,13 @@ class TrainingPage(QWidget):
 
     def update_controls(self):
         busy = self.worker is not None or self.validation_busy
-        residual = self.model_checkboxes[RESIDUAL_GP_MODEL_KIND]
         supports_residual = self.feature_mode.currentData() != NO_ANALYTICAL_PRESSURE_VERSION
-        if not supports_residual and residual.isChecked():
-            with QSignalBlocker(residual):
-                residual.setChecked(False)
+        for kind, checkbox in self.model_checkboxes.items():
+            supported = supports_residual or kind not in RESIDUAL_MODEL_KINDS
+            if not supported and checkbox.isChecked():
+                with QSignalBlocker(checkbox):
+                    checkbox.setChecked(False)
+            checkbox.setEnabled(not busy and supported)
         for widget in (
             self.add_output,
             self.add_folder,
@@ -260,9 +268,8 @@ class TrainingPage(QWidget):
             self.campaigns,
             self.name,
             self.feature_mode,
-            *self.model_checkboxes.values(),
         ):
-            widget.setEnabled(not busy and (widget is not residual or supports_residual))
+            widget.setEnabled(not busy)
         self.inspect_button.setEnabled(not busy and self.campaigns.count() > 0)
         self.train_button.setEnabled(
             not busy and bool(self.name.text().strip()) and not self.training_selection_error()
@@ -328,7 +335,7 @@ class TrainingPage(QWidget):
         self.status.setText("Lese Kampagnen und berechne Merkmale …")
         mode = self.feature_mode.currentData()
         version = FILL_VERSION if mode == "paired" else mode
-        if RESIDUAL_GP_MODEL_KIND in self.selected_model_kinds():
+        if RESIDUAL_MODEL_KINDS.intersection(self.selected_model_kinds()):
             version = RESIDUAL_VERSION_BY_BASE[version]
         self.start_worker(lambda _progress: read_campaigns(paths, version), self.show_dataset)
 

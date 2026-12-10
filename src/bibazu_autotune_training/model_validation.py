@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from bibazu_autotune.ml.artifacts import (
     FLIP_CLASSES,
     GP_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_MLP_MODEL_KIND,
     TRAINING_SNAPSHOT_FILENAME,
     load_model,
     read_metadata,
@@ -29,7 +31,7 @@ from .physics_informed_features.training import (
     validate_on_parts,
     validation_folds,
 )
-from .residual_learning import create_residual_gp
+from .residual_learning import create_residual_gp, create_residual_mlp
 from .training_registry import CLASSIFIERS
 
 
@@ -89,23 +91,26 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
     path = Path(path)
     metadata = read_metadata(path)
     model_kind = metadata["model_kind"]
+    create_model = CLASSIFIERS[model_kind].create
+    if model_kind == RESIDUAL_MLP_MODEL_KIND:
+        create_model = partial(create_model, prior_weight=metadata["prior_weight"])
     data = TrainingSnapshot.load(path, metadata)
     folds = validation_folds(data.features, data.labels, data.groups)
     angles = data.features[:, target_angle_column(data.version)]
 
-    def validate(features, create_model):
+    def validate(features, factory):
         return validate_on_parts(
             features,
             data.labels,
             data.groups,
             progress,
-            create_model=create_model,
+            create_model=factory,
             folds=folds,
             angles=angles,
         )
 
     with threadpool_limits(limits=1):
-        report = validate(data.features, CLASSIFIERS[model_kind].create)
+        report = validate(data.features, create_model)
         if not folds:
             report["reason"] = (
                 "Mindestens zwei Bauteile werden benötigt. Jede Trainingsfalte muss alle "
@@ -124,6 +129,28 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
                 if gp_cache is not None:
                     gp_cache[key] = reference
             report["comparators"] = {"zero_mean_probit": zero_mean, GP_MODEL_KIND: reference}
+        elif model_kind == RESIDUAL_MLP_MODEL_KIND and references:
+            comparators = {}
+            for weight in (0.0, 0.5, 1.0):
+                if weight == metadata["prior_weight"]:
+                    continue
+                progress(f"Vergleich mit Residual-MLP · Physikgewicht {weight:g} …")
+                result = validate(data.features, partial(create_residual_mlp, prior_weight=weight))
+                comparators[f"residual_mlp_{weight:g}"] = {**result, "prior_weight": weight}
+            gp = CLASSIFIERS[RESIDUAL_GP_MODEL_KIND]
+            if gp.max_trials is not None and len(data.labels) > gp.max_trials:
+                reference = {
+                    "status": "unvalidated",
+                    "reason": f"Der Residual-GP erlaubt höchstens {gp.max_trials} Versuche.",
+                }
+            else:
+                progress("Vergleich mit Residual-Gaußprozess …")
+                try:
+                    reference = validate(data.features, gp.create)
+                except (ValueError, np.linalg.LinAlgError) as exc:
+                    reference = {"status": "unvalidated", "reason": str(exc)}
+            comparators[RESIDUAL_GP_MODEL_KIND] = reference
+            report["comparators"] = comparators
         elif gp_cache is not None and model_kind == GP_MODEL_KIND:
             gp_cache[data.reference_key(data.features, data.version)] = report
     return _save_report(path, "validation", report)
