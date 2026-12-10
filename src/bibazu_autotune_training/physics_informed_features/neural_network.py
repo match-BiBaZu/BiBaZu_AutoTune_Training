@@ -1,10 +1,6 @@
 """Neural-network flip classifiers for physics-informed features."""
 
 
-def create_mlp():
-    return _create_mlp((16,), alpha=0.01, max_iter=500)
-
-
 def create_deep_mlp():
     return _create_mlp((32, 16), alpha=0.1, max_iter=1000)
 

@@ -17,7 +17,6 @@ from bibazu_autotune.ml.artifacts import (
     FLIP_MODEL_LABELS,
     FOUR_LAYER_MLP_MODEL_KIND,
     GP_MODEL_KIND,
-    MLP_MODEL_KIND,
     ORDINAL_GP_MODEL_KIND,
     ORDINAL_MLP_MODEL_KIND,
     PHYSICS_INFORMED_FEATURES,
@@ -59,7 +58,6 @@ from bibazu_autotune_training.physics_informed_features.gaussian_process import 
 from bibazu_autotune_training.physics_informed_features.neural_network import (
     create_deep_mlp,
     create_four_layer_mlp,
-    create_mlp,
     create_ordinal_mlp,
 )
 from bibazu_autotune_training.physics_informed_features.training import (
@@ -286,7 +284,6 @@ def test_ordinal_model_learns_ordered_intervals(create_model):
 @pytest.mark.parametrize(
     "model_kind,create_model",
     [
-        (MLP_MODEL_KIND, create_mlp),
         (DEEP_MLP_MODEL_KIND, create_deep_mlp),
         (FOUR_LAYER_MLP_MODEL_KIND, create_four_layer_mlp),
         (ORDINAL_GP_MODEL_KIND, create_ordinal_gp),
@@ -336,7 +333,6 @@ def test_scaled_model_export_preserves_class_probabilities(
         GP_MODEL_KIND,
         ORDINAL_GP_MODEL_KIND,
         RANDOM_FOREST_MODEL_KIND,
-        MLP_MODEL_KIND,
         DEEP_MLP_MODEL_KIND,
         FOUR_LAYER_MLP_MODEL_KIND,
         ORDINAL_MLP_MODEL_KIND,
@@ -605,11 +601,11 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
         GP_MODEL_KIND,
         ORDINAL_GP_MODEL_KIND,
         RANDOM_FOREST_MODEL_KIND,
-        MLP_MODEL_KIND,
         DEEP_MLP_MODEL_KIND,
         FOUR_LAYER_MLP_MODEL_KIND,
         ORDINAL_MLP_MODEL_KIND,
     )
+    assert set(page.model_checkboxes) == {*expected_kinds, RESIDUAL_GP_MODEL_KIND}
     page.name.setText("Vergleich")
     for kind in expected_kinds:
         page.model_checkboxes[kind].setChecked(True)
@@ -646,9 +642,7 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
             model = load_model(entry.path)
             model_kind = model.metadata["model_kind"]
             assert FLIP_MODEL_LABELS[model_kind] in dialog.model_summary.text()
-            if model_kind == MLP_MODEL_KIND:
-                assert model.estimator.steps[-1][1].hidden_layer_sizes == (16,)
-            elif model_kind == DEEP_MLP_MODEL_KIND:
+            if model_kind == DEEP_MLP_MODEL_KIND:
                 assert model.estimator.steps[-1][1].hidden_layer_sizes == (32, 16)
             elif model_kind == FOUR_LAYER_MLP_MODEL_KIND:
                 assert model.estimator.steps[-1][1].hidden_layer_sizes == (32, 16, 8, 4)
