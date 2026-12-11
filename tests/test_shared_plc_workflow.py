@@ -7,11 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 from bibazu_autotune import pressure_service
-from bibazu_autotune.clients import ApiFailure
+from bibazu_autotune.clients import ApiFailure, PressureClient
 from bibazu_autotune.profiles import empty_parameters
 from test_experiments import plan_assets as plan_assets
 
-from bibazu_autotune_training.app import PressureClient
 from bibazu_autotune_training.demo import DemoVision
 from bibazu_autotune_training.runner import ExperimentRunner
 
@@ -21,6 +20,7 @@ class MemoryBackend:
         self.parameters = empty_parameters()
         self.moving = self.closed = False
         self.writes = []
+        self.pulse_array = self.pulse_request = self.pulse_completed = 0
 
     def connect(self):
         pass
@@ -36,6 +36,31 @@ class MemoryBackend:
         self.parameters = copy.deepcopy(parameters)
         self.writes.append("parameters")
         return self.snapshot()
+
+    def supports_training_pulse(self):
+        return True
+
+    def arm_training_pulse(self, array_index, guard):
+        guard()
+        assert not any(array["enabled"] for array in self.parameters["arrays"])
+        self.pulse_array = array_index
+        self.pulse_request += 1
+        self.writes.append("pulse_arm")
+        return self.pulse_request
+
+    def keep_training_pulse(self, request, guard):
+        guard()
+
+    def consume_training_pulse(self, array_index):
+        if self.pulse_array == array_index:
+            self.pulse_array = 0
+            self.pulse_completed = self.pulse_request
+            self.writes.append("pulse_complete")
+
+    def disarm_training_pulse(self):
+        self.pulse_array = 0
+        self.writes.append("pulse_disarm")
+        return self.pulse_completed
 
     def start_conveyor(self, guard):
         guard()
@@ -94,6 +119,11 @@ def test_training_uses_shared_plc_service_and_session_exclusion(plan_assets, tmp
         records = runner.store.trials()
         assert len(records) == 2
         assert all(record["resolution"] == "accepted" for record in records)
+        assert all(record["training_pulse_completed"] for record in records)
+        assert [action for action in backend.writes if action.startswith("pulse_")] == [
+            "pulse_arm", "pulse_complete", "pulse_disarm",
+            "pulse_arm", "pulse_complete", "pulse_disarm",
+        ]
         assert backend.moving
         assert all(not array["enabled"] for array in backend.parameters["arrays"])
         assert not (tmp_path / "pressure-tests").exists()

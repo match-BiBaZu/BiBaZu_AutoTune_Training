@@ -193,7 +193,7 @@ class AcquisitionWorker(QThread):
                             closing_started = time.monotonic()
                             runner.pause()
                         name = None
-                        if runner.state in {
+                        if not runner.previous_trial and runner.state in {
                             "paused",
                             "ready",
                             "gate",
@@ -232,11 +232,14 @@ class AcquisitionWorker(QThread):
                             "review_pending",
                             "disconnected",
                         }
-                        and not (runner.operation or runner.motor_operation or runner.archive)
+                        and not (
+                            runner.operation or runner.motor_operation or runner.archive
+                            or runner.previous_trial
+                        )
                     ):
                         arguments, ending = ending, None
                         runner.end_campaign(*arguments)
-                    if releasing and runner.state in {
+                    if releasing and not runner.previous_trial and runner.state in {
                         "paused",
                         "ready",
                         "gate",
@@ -321,6 +324,7 @@ class TrainingWindow(QMainWindow):
         self.band_worker = None
         self.active_dialog = None
         self.live_rows = []
+        self.live_trial_id = None
         self.run_context = None
         self.pose_generation = 0
         self.pose_worker = GeometryWorker(self)
@@ -1420,7 +1424,8 @@ class TrainingWindow(QMainWindow):
                 bool(value.get("clip")) and value.get("camera_status") == "completed"
             )
             self.update_capture_info()
-            self.live_rows = []
+            if self.live_trial_id in {None, value["trial_id"]}:
+                self.live_rows = []
             evaluation = value["evaluation"]
             self.log_message(
                 f"{value['trial_id'][:10]}: {evaluation['label'] or 'Zu prüfen'} · "
@@ -1435,6 +1440,7 @@ class TrainingWindow(QMainWindow):
             if self.repeat_active:
                 self.repeat_curve.set_rows(self.live_rows)
         elif name == "attempt_started":
+            self.live_trial_id = value
             self.live_rows = []
             self.curve.set_rows([])
             if self.repeat_active:

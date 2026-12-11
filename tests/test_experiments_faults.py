@@ -144,6 +144,23 @@ def test_completion_racing_pause_is_archived_instead_of_lost(experiment):
     assert runner.record["evaluation"]["label"] == "flipped"
 
 
+def test_camera_result_without_confirmed_pulse_requires_repeat(experiment, monkeypatch):
+    runner, pressure, _, _, until, _ = experiment
+    monkeypatch.setattr(pressure, "consume_training_pulse", lambda _: None)
+    runner.confirm()
+    until("waiting")
+    runner.conveyor(True)
+    until("gate")
+    records = runner.store.trials()
+    assert len(records) == 2
+    assert all(record["training_pulse_completed"] is False for record in records)
+    assert all(record["evaluation"]["label"] is None for record in records)
+    assert all(
+        "training_pulse_unconfirmed" in record["evaluation"]["reasons"] for record in records
+    )
+    assert len(runner.store.pending_repeats()) == 2
+
+
 def test_cancel_keeps_data_and_allows_new_campaign(experiment):
     runner, pressure, vision, clock, until, events = experiment
     directory = runner.store.directory

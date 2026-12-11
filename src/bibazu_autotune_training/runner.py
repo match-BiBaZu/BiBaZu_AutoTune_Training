@@ -6,8 +6,8 @@ import copy
 import shutil
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from bibazu_autotune.clients import ApiFailure
@@ -18,6 +18,14 @@ from .storage import CampaignStore, InsufficientSpaceError, read_json, utc_now
 
 CAPTURE_STATES = {"arming", "waiting", "recording", "saving"}
 TERMINAL = {"completed", "failed", "aborted"}
+
+
+@dataclass
+class FinalizingTrial:
+    record: dict
+    deadline: float
+    future: Future | None = None
+    last_poll: float = float("-inf")
 
 
 def parameters_match(left, right):
@@ -69,6 +77,8 @@ class ExperimentRunner:
         self.pause_requested = False
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="experiment-archive")
         self.archive = None
+        self.previous_trial = None
+        self.capture_overlap_supported = False
         self.cursor = 0
         self.replaces = None
         self.external_stop = lambda: False
@@ -79,7 +89,8 @@ class ExperimentRunner:
         self.repeat_scope = None
         self.pending_repeat_slots = {}
         self.campaign_bytes = 0
-        self.capture_handoff_supported = False
+        self.pulse_requested = False
+        self.after_operation = None
 
     def change(self, state):
         self.state = state
@@ -106,6 +117,9 @@ class ExperimentRunner:
         if not self.store:
             return
         total = self.total_slots()
+        sweep_slot = self.return_slot if self.repeat_active else self.slot
+        if self.previous_trial:
+            sweep_slot = self.previous_trial.record["slot"]
         self.emit(
             "progress",
             {
@@ -116,7 +130,7 @@ class ExperimentRunner:
                 "repetitions": self.store.plan.repetitions,
                 "directory": str(self.store.directory),
                 "can_skip": bool(self.record and self.record["slot"] == self.slot),
-                "sweep_slot": self.return_slot if self.repeat_active else self.slot,
+                "sweep_slot": sweep_slot,
                 "repeat_active": self.repeat_active,
                 "repeat_remaining": len(self.repeat_queue),
                 "pending_repeats": len(self.pending_repeat_slots),
@@ -199,15 +213,19 @@ class ExperimentRunner:
                     "Kamera-/Messkonfiguration hat sich während der Sitzung geändert. "
                     "Kampagne erneut wiederaufnehmen und Kamera prüfen."
                 )
-            self.check_capture_support(self.store.plan)
         return state
 
     def check_capture_support(self, plan):
-        self.capture_handoff_supported = False
+        self.capture_overlap_supported = False
         if plan.capture_start_mode is None and plan.storage_profile != "review_video_v1":
             return
         capabilities = self.vision.capabilities()
-        self.capture_handoff_supported = capabilities.get("presence_trial_handoff", False)
+        self.capture_overlap_supported = bool(
+            capabilities.get("review_video_overlap")
+            and plan.storage_profile == "review_video_v1"
+            and plan.capture_start_mode == "presence"
+            and plan.presence_confirm_seconds is not None
+        )
         if plan.capture_start_mode is not None and not capabilities.get(
             "trial_start_mode_override"
         ):
@@ -232,16 +250,25 @@ class ExperimentRunner:
         if self.store and self.store.directory == Path(directory).resolve():
             self.campaign_bytes = self.store.storage_bytes()
 
+    def check_training_pulse_support(self):
+        state = self.pressure.state()
+        if not state.get("training_pulse_supported"):
+            raise ApiFailure(
+                "Für Messkampagnen muss die SPS-Trainingsimpuls-Erweiterung geladen sein."
+            )
+        return state
+
     def create(self, root, plan, assets, metadata):
         if self.state not in {"ready", "complete"} or self.operation or self.motor_operation:
             raise ApiFailure("Zuerst verbinden und laufende Operationen abschließen.")
+        plc = self.check_training_pulse_support()
         camera = self.live_camera_state()
         self.check_capture_support(plan)
         self.store = CampaignStore.create(
             root,
             plan,
             assets=assets,
-            metadata={**metadata, "camera": camera_signature(camera), "plc": self.pressure.state()},
+            metadata={**metadata, "camera": camera_signature(camera), "plc": plc},
         )
         self.resumed_camera = None
         self.slot, self.record, self.replaces = 0, None, None
@@ -261,6 +288,7 @@ class ExperimentRunner:
     def resume(self, directory, confirmed_camera=None):
         if self.state not in {"ready", "complete"} or self.operation or self.motor_operation:
             raise ApiFailure("Zuerst verbinden und laufende Operationen abschließen.")
+        self.check_training_pulse_support()
         store = CampaignStore(directory)
         store.verify_assets()
         archived_camera = camera_signature(store.manifest["metadata"]["camera"])
@@ -391,10 +419,6 @@ class ExperimentRunner:
 
     def advance(self):
         old_point = self.point().index
-        previous = self.record or {}
-        previous_trial_id = (
-            previous["trial_id"] if previous.get("camera_status") == "completed" else None
-        )
         self.record = None
         if self.repeat_active:
             self.refresh_pending_repeats()
@@ -404,7 +428,7 @@ class ExperimentRunner:
                 self.slot = self.repeat_queue[0]["slot"]
                 self.replaces = self.repeat_queue[0]["trial_id"]
                 if self.point().index == old_point:
-                    self.begin_attempt(new_combination=False, previous_trial_id=previous_trial_id)
+                    self.begin_attempt(new_combination=False)
                 else:
                     self.disable("gate")
                 return
@@ -426,7 +450,7 @@ class ExperimentRunner:
         if not finished and self.point().index == old_point:
             # The just-saved resolution and review events already update the index.
             # Scanning previous trial files here stalls the next capture as campaigns grow.
-            self.begin_attempt(new_combination=False, previous_trial_id=previous_trial_id)
+            self.begin_attempt(new_combination=False)
             return
         self.refresh_pending_repeats()
         if finished:
@@ -455,7 +479,7 @@ class ExperimentRunner:
             "review_pending",
             "disconnected",
             "gate",
-        } or (self.operation or self.motor_operation or self.archive):
+        } or (self.operation or self.motor_operation or self.archive or self.previous_trial):
             raise ApiFailure("Aufnahme und laufende Operationen zuerst beenden.")
         store = self.store
         self.release(error="Kampagne abgebrochen")
@@ -513,7 +537,7 @@ class ExperimentRunner:
 
     def can_confirm_series(self):
         return self.state in {"gate", "review_pending"} and not (
-            self.operation or self.motor_operation or self.finished()
+            self.operation or self.motor_operation or self.previous_trial or self.finished()
         )
 
     def confirm_automatically(self):
@@ -529,16 +553,18 @@ class ExperimentRunner:
             if not self.repeat_active or self.point().index != old_point:
                 return  # A different parameter combination needs a separate release.
         self.check_camera()
+        self.check_capture_support(self.store.plan)
         if self.state == "review_pending":
             # Continue with the regular sweep, keeping unresolved attempts for later.
             self.repeat_scope = None
         self.pause_requested = False
         self.begin_attempt(new_combination=True)
 
-    def begin_attempt(self, *, new_combination, previous_trial_id=None):
+    def begin_attempt(self, *, new_combination):
         point = self.point()
         plan = self.store.plan
-        parameters = plan.parameters_at(point)
+        parameters = plan.parameters_at(point, enabled=False)
+        self.pulse_requested = False
         if new_combination and self.settled_pressure_mbar == point.pressure_mbar:
             self.invalidate_settled_pressure(self.pressure.state().get("parameters"))
         settling_seconds = 0.0
@@ -551,7 +577,7 @@ class ExperimentRunner:
                 point.index,
                 self.slot % plan.repetitions + 1,
                 utc_now(),
-                parameters,
+                plan.parameters_at(point),
                 replaces_trial_id=self.replaces,
             )
         )
@@ -563,6 +589,8 @@ class ExperimentRunner:
                 str(point.pulse_duration_ms), {}
             ),
             settling_seconds=settling_seconds,
+            training_pulse_completed=None,
+            overlaps_previous_video=self.previous_trial is not None,
         )
         self.store.save_trial(self.record)
         try:
@@ -583,9 +611,9 @@ class ExperimentRunner:
             if not parameters_match(actual, parameters):
                 raise ApiFailure("SPS-Parameter wurden außerhalb der Messreihe geändert.")
             self.record["readback_parameters"] = copy.deepcopy(actual)
-            self.arm(previous_trial_id=previous_trial_id)
+            self.arm()
 
-    def arm(self, *, previous_trial_id=None):
+    def arm(self):
         if self.pause_requested or self.external_stop():
             self.pause()
             return
@@ -616,24 +644,6 @@ class ExperimentRunner:
         )
         self.store.save_trial(self.record)
         self.change("arming")
-        handoff = {}
-        if (
-            self.capture_handoff_supported
-            and mode == "presence"
-            and self.store.plan.presence_confirm_seconds is not None
-            and self.store.plan.storage_profile == "review_video_v1"
-        ):
-            if previous_trial_id:
-                handoff["previous_trial_id"] = previous_trial_id
-            if self.repeat_active:
-                following_slots = [task["slot"] for task in self.repeat_queue[1:2]]
-            else:
-                following_slots = [self.slot + 1]
-            if any(
-                slot // self.store.plan.repetitions == self.record["point_index"]
-                for slot in following_slots
-            ):
-                handoff["buffer_following"] = True
         self.vision.start(
             self.store.campaign_id,
             self.record["trial_id"],
@@ -660,9 +670,21 @@ class ExperimentRunner:
                 if self.store.plan.storage_profile == "review_video_v1"
                 else {}
             ),
-            **handoff,
+            **(
+                {"overlap_save": True}
+                if self.capture_overlap_supported and not self.repeat_active
+                else {}
+            ),
         )
         self.deadline = self.clock() + self.store.plan.trial_timeout_seconds + 30
+
+    def set_capture_pulse(self, array_index):
+        response = self.pressure.set_training_pulse(array_index)
+        self.operation = response["operation_id"]
+        self.operation_started = self.clock()
+        self.after_operation = "pulse_grant" if array_index else "pulse_revoke"
+        if array_index:
+            self.pulse_requested = True
 
     def trigger(self):
         if (
@@ -687,6 +709,11 @@ class ExperimentRunner:
             return
         self.pause_requested = True
         if self.state in CAPTURE_STATES:
+            if self.operation or self.motor_operation or self.external_stop():
+                return
+            if self.pulse_requested and self.record["training_pulse_completed"] is None:
+                self.set_capture_pulse(0)
+                return
             try:
                 self.vision.abort(self.record["trial_id"])
             except ApiFailure:
@@ -702,7 +729,7 @@ class ExperimentRunner:
             self.disable("paused")
 
     def retry(self):
-        if self.state != "paused":
+        if self.state != "paused" or self.previous_trial:
             raise ApiFailure("Wiederholung erst nach abgeschlossener Fehlerpause.")
         self.replaces = (
             self.repeat_queue[0]["trial_id"]
@@ -716,7 +743,7 @@ class ExperimentRunner:
         self.confirm()
 
     def skip(self):
-        if self.state != "paused" or not self.record:
+        if self.state != "paused" or not self.record or self.previous_trial:
             raise ApiFailure("Kein pausierter Einzelversuch vorhanden.")
         self.record["resolution"] = "skipped"
         self.store.save_trial(self.record)
@@ -787,6 +814,8 @@ class ExperimentRunner:
                     },
                 )
             self.last_poll = now
+        if self.previous_trial:
+            self.poll_previous_trial(now)
         if self.motor_operation:
             result = self.pressure.operation(self.motor_operation)
             if result["status"] != "pending":
@@ -805,28 +834,24 @@ class ExperimentRunner:
             self.operation = None
             if result["status"] != "succeeded":
                 raise ApiFailure(result.get("error", "SPS-Operation fehlgeschlagen."))
-            actual = (result.get("snapshot") or self.pressure.state())["parameters"]
-            validate_parameters(actual)
-            if self.state == "connecting":
-                self.vision.acquire()
-                self.live_camera_state()
-                self.cursor = self.vision.measurements()["latest_cursor"]
-                self.change("ready")
-                return
-            if not parameters_match(actual, self.expected_parameters):
-                raise ApiFailure("SPS-Rücklesen stimmt nicht mit dem Versuchsplan überein.")
-            next_state = self.after_operation
-            if next_state == "settling":
-                self.record["readback_parameters"] = copy.deepcopy(actual)
-                self.record["parameters_confirmed_utc"] = utc_now()
-                self.store.save_trial(self.record)
-                self.deadline = now + self.record["settling_seconds"]
-            self.change(next_state)
+            if self.state in CAPTURE_STATES:
+                if self.after_operation == "pulse_revoke":
+                    self.record["training_pulse_completed"] = result["training_pulse_completed"]
+                else:
+                    self.record["training_pulse_granted_utc"] = utc_now()
+            else:
+                self.parameters_applied(result, now)
+                if self.state == "ready":
+                    return
         if self.deferred_disable:
             if not self.external_stop():
                 next_state, self.deferred_disable = self.deferred_disable, None
                 self.disable(next_state)
             return
+        if self.pause_requested and self.state in CAPTURE_STATES:
+            self.pause()
+            if self.operation or self.external_stop() or self.motor_operation:
+                return
         if self.pause_requested and self.state not in CAPTURE_STATES and not self.archive:
             self.pause()
             if self.state != "paused":
@@ -835,52 +860,137 @@ class ExperimentRunner:
             self.settled_pressure_mbar = self.point().pressure_mbar
             self.arm()
         elif self.state in CAPTURE_STATES:
+            self.poll_capture(now)
+        elif self.archive and self.archive.done():
+            future, self.archive = self.archive, None
+            self.record = future.result()
+            self.publish_record(self.record, resolve=not self.pause_requested)
+            if self.pause_requested:
+                self.disable("paused")
+            else:
+                self.advance()
+
+    def publish_record(self, record, *, resolve):
+        self.campaign_bytes += sum(
+            path.stat().st_size
+            for path in self.store.trial_directory(record["trial_id"]).rglob("*")
+            if path.is_file()
+        )
+        self.emit("result", copy.deepcopy(record))
+        if resolve:
+            record["resolution"] = (
+                "accepted" if record["evaluation"]["quality"] == "valid" else "uncertain"
+            )
+            self.store.save_trial(record)
+            if self.store.needs_repeat(record):
+                self.pending_repeat_slots[record["slot"]] = record["trial_id"]
+            else:
+                self.pending_repeat_slots.pop(record["slot"], None)
+
+    def archive_capture(self, record, trial):
+        record.update(
+            status="archiving",
+            camera_result_status=trial["status"],
+            training_pulse_completed=bool(record["training_pulse_completed"]),
+        )
+        self.store.save_trial(record)
+        return self.pool.submit(self.store.finish, record, trial)
+
+    def poll_previous_trial(self, now):
+        previous = self.previous_trial
+        if previous.future is not None:
+            if not previous.future.done():
+                return
+            record = previous.future.result()
+            previous.future = None
+            if record is not None:
+                self.publish_record(record, resolve=True)
+                self.previous_trial = None
+                self.emit_progress()
+                return
+            if now > previous.deadline:
+                raise ApiFailure("Speicherung des vorherigen Kamera-Versuchs antwortet nicht mehr.")
+        if now - previous.last_poll >= 0.1:
+            previous.last_poll = now
+            previous.future = self.pool.submit(
+                self.finish_previous_trial, self.store, previous.record
+            )
+
+    def finish_previous_trial(self, store, record):
+        trial = self.vision.trial(record["trial_id"])
+        if trial["status"] in TERMINAL:
+            return store.finish(dict(record, camera_result_status=trial["status"]), trial)
+
+    def parameters_applied(self, result, now):
+        actual = (result.get("snapshot") or self.pressure.state())["parameters"]
+        validate_parameters(actual)
+        if self.state == "connecting":
+            self.vision.acquire()
+            self.live_camera_state()
+            self.cursor = self.vision.measurements()["latest_cursor"]
+            self.change("ready")
+            return
+        if not parameters_match(actual, self.expected_parameters):
+            raise ApiFailure("SPS-Rücklesen stimmt nicht mit dem Versuchsplan überein.")
+        next_state = self.after_operation
+        if next_state == "settling":
+            self.record["readback_parameters"] = copy.deepcopy(actual)
+            self.record["parameters_confirmed_utc"] = utc_now()
+            self.store.save_trial(self.record)
+            self.deadline = now + self.record["settling_seconds"]
+        self.change(next_state)
+
+    def poll_capture(self, now):
+        trial_id = self.record["trial_id"]
+        trial = self.vision.trial(trial_id)
+        status = trial["status"]
+        if now > self.deadline and status not in TERMINAL:
+            raise ApiFailure("Kamera-Versuch antwortet nicht mehr.")
+        if status == "armed" and not self.pulse_requested:
+            if "training_camera_armed_utc" not in self.record:
+                self.record["training_camera_armed_utc"] = utc_now()
+            if trial.get("ready_for_pulse") is not False and not (
+                self.pause_requested or self.motor_operation or self.external_stop()
+            ):
+                self.record["training_camera_ready_utc"] = utc_now()
+                self.set_capture_pulse(self.store.plan.array_index)
+            return
+        if status in TERMINAL or status == "saving":
+            if self.pulse_requested and self.record["training_pulse_completed"] is None:
+                if not (self.motor_operation or self.external_stop()):
+                    self.set_capture_pulse(0)
+                return
+        if status in TERMINAL:
+            if self.previous_trial:
+                if self.state != "saving":
+                    self.change("saving")
+                return
+            self.archive = self.archive_capture(self.record, trial)
+            self.change("archiving")
+        elif (
+            status == "saving"
+            and trial.get("successor_available")
+            and self.record["training_pulse_completed"] is True
+            and not (self.previous_trial or self.pause_requested or self.repeat_active)
+            and not (self.motor_operation or self.external_stop())
+            and (self.slot + 1) % self.store.plan.repetitions != 0
+        ):
+            self.record.update(status="archiving")
+            self.store.save_trial(self.record)
+            self.previous_trial = FinalizingTrial(self.record, self.deadline)
+            self.advance()
+        else:
+            mapped = {"pending": "arming", "armed": "waiting"}.get(status, status)
+            if mapped != self.state:
+                self.change(mapped)
             if now - self.last_live_poll >= 0.1:
                 batch = self.vision.measurements(self.cursor)
                 self.cursor = batch["next_cursor"]
                 self.last_live_poll = now
                 self.emit(
                     "measurements",
-                    [
-                        row for row in batch["measurements"]
-                        if row.get("trial_id") == self.record["trial_id"]
-                    ],
+                    [row for row in batch["measurements"] if row.get("trial_id") == trial_id],
                 )
-            trial = self.vision.trial(self.record["trial_id"])
-            if trial["status"] in TERMINAL:
-                self.record.update(status="archiving", camera_result_status=trial["status"])
-                self.store.save_trial(self.record)
-                self.archive = self.pool.submit(self.store.finish, self.record, trial)
-                self.change("archiving")
-            elif now > self.deadline:
-                raise ApiFailure("Kamera-Versuch antwortet nicht mehr.")
-            else:
-                mapped = {"pending": "arming", "armed": "waiting"}.get(
-                    trial["status"], trial["status"]
-                )
-                if mapped != self.state:
-                    self.change(mapped)
-        elif self.archive and self.archive.done():
-            future, self.archive = self.archive, None
-            self.record = future.result()
-            self.campaign_bytes += sum(
-                p.stat().st_size
-                for p in self.store.trial_directory(self.record["trial_id"]).rglob("*")
-                if p.is_file()
-            )
-            self.emit("result", copy.deepcopy(self.record))
-            if self.pause_requested:
-                self.disable("paused")
-            else:
-                self.record["resolution"] = (
-                    "accepted" if self.record["evaluation"]["quality"] == "valid" else "uncertain"
-                )
-                self.store.save_trial(self.record)
-                if self.store.needs_repeat(self.record):
-                    self.pending_repeat_slots[self.slot] = self.record["trial_id"]
-                else:
-                    self.pending_repeat_slots.pop(self.slot, None)
-                self.advance()
 
     def fail(self, error):
         self.emit("error", str(error))
@@ -889,6 +999,10 @@ class ExperimentRunner:
     def release(self, *, error="Sitzung beendet"):
         self.settled_pressure_mbar = None
         if self.record and self.state in CAPTURE_STATES:
+            try:
+                self.pressure.release()
+            except Exception:
+                pass
             try:
                 self.vision.abort(self.record["trial_id"])
             except Exception:
@@ -900,6 +1014,17 @@ class ExperimentRunner:
             except Exception as exc:
                 error += "; Archivierung: " + str(exc)
             self.archive = None
+        if self.previous_trial:
+            previous, self.previous_trial = self.previous_trial, None
+            try:
+                archived = previous.future.result() if previous.future is not None else None
+                if archived is not None:
+                    self.publish_record(archived, resolve=True)
+                else:
+                    previous.record.update(status="interrupted", error=error)
+                    self.store.save_trial(previous.record)
+            except Exception as exc:
+                self.emit("error", "Vorheriger Versuch konnte nicht archiviert werden: " + str(exc))
         if self.record and self.record["status"] not in TERMINAL:
             self.record.update(status="interrupted", error=error)
             try:

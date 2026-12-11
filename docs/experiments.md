@@ -23,6 +23,8 @@ CLI-Optionen: `--pressure-url`, `--vision-url`, `--plc-ip`, `--ams-net-id`,
 `--ads-port`, `--output-dir`, `--demo`. Die Simulation verbindet keine Hardware
 und benötigt keine laufende Kamera-GUI; ihre Kampagnen sind als simuliert markiert.
 Eine Demo-Kamera wird für eine reale SPS-Messkampagne abgelehnt.
+Reale Messkampagnen benötigen die **Trainingsimpuls-Erweiterung Version 1** im
+TwinCAT-Programm und einen aktualisierten AutoTune-SPS-Dienst.
 
 Die Repositories liegen im Workspace nebeneinander. `Setup.ps1` richtet eine
 eigene virtuelle Umgebung ein und installiert AutoTune als lokale, editierbare
@@ -114,12 +116,12 @@ unter **Protokoll & Details** anhand von **Messrate** und **ID-Lücken** prüfen
    die erledigten und geplanten regulären Versuche an, zum Beispiel `55/150`.
 4. Die Parameter werden übertragen und zurückgelesen. Beim Start, nach einer
    Pause oder Wiederaufnahme und bei einem Druckwechsel wird die eingestellte
-   Druck-Einschwingzeit abgewartet. Danach zeigt **BEREIT** die scharfe Kamera an.
+   Druck-Einschwingzeit abgewartet. **BEREIT** erscheint, sobald die Kamera
+   scharf ist und die SPS einen einzelnen Impuls für diesen Versuch freigegeben hat.
 5. Das Band ausdrücklich über **Band starten** bedienen und das Bauteil in
-   Ausgangslage zuführen. Nach vollständiger Speicherung wird die nächste
-   Aufnahme derselben Kombination automatisch vorbereitet. **BEREIT** zeigt
-   an, dass die Kamera den neuen Versuch angenommen hat. Die manuelle
-   Rückführung richtet das Bauteil jedes Mal wieder in der Ausgangspose aus.
+   Ausgangslage zuführen. Die nächste Aufnahme derselben Kombination wird
+   automatisch vorbereitet. Die manuelle Rückführung richtet das Bauteil jedes
+   Mal wieder in der Ausgangspose aus.
 
 Neue Kampagnen verwenden unter **Kamera und Kampagne → Durchlauferkennung**
 standardmäßig **Bauteil im Bild · ohne Hardwaretrigger**. Die Kamera zeichnet
@@ -127,18 +129,25 @@ damit auch Durchläufe ohne Drehbewegung auf. Ein bestätigtes Bauteil startet d
 Aufnahme. Sie endet nach der Ruhezeit bei freiem Messbereich oder unmittelbar
 vor einem eindeutigen Positionssprung vom Auslauf zum Einlauf. Die aktuelle
 Kamera-GUI muss diese API-Erweiterung unterstützen und nach einem Update neu
-gestartet werden. Nach jedem Versuch wird ihre vorherige Aufnahmekonfiguration
-wiederhergestellt. Ist beim Scharfschalten bereits ein Bauteil sichtbar, wartet
-die Kamera normalerweise auf mindestens 50 ms freies Bild.
+gestartet werden. Ist beim Scharfschalten bereits ein Bauteil sichtbar, wartet
+die Kamera auf mindestens 50 ms freies Bild.
 
-Mit aktueller Kamera-GUI puffert die kompakte Videoaufnahme den Beginn des
-Folgeteils innerhalb derselben Druck-/Impulskombination für höchstens eine Sekunde
-und innerhalb des vorhandenen RAM-Limits. Das funktioniert nach einem
-eindeutig erkannten Durchlaufende. Der nächste Versuch verwendet die
-gepufferten Bilder mit ihren ursprünglichen Zeitstempeln. Bei überlappenden
-Konturen oder einer längeren Speicherpause kann ein Teil weiterhin fehlen.
-Nach einem Parameterwechsel oder einer Pause wieder auf **BEREIT** warten.
-Mit älterer Kamera-GUI erst bei **BEREIT** und freiem Messbereich zuführen.
+Die SPS verbraucht die Freigabe mit dem ersten gültigen Durchlauf an den
+Lichtschranken des ausgewählten Arrays. Pro Aufnahme ist damit höchstens ein
+Druckimpuls möglich. Jeden Durchlauf erst bei **BEREIT** und freiem Messbereich
+zuführen. Das gilt auch bei Wiederholungen derselben Kombination. Für diesen
+Ablauf beginnt jede Aufnahme mit einer eigenen Freigabe und eigenem Vorlauf.
+Bestätigt die SPS keinen vollständigen Druckimpuls, bleibt die Aufnahme zur
+Prüfung erhalten und wird zur Wiederholung vorgemerkt.
+
+Mit aktueller Kamera-GUI kann die nächste reguläre Wiederholung derselben
+Kombination bereits beginnen, während das vorige Prüfvideo geschrieben und
+geprüft wird. Die Kamera nutzt den gemeinsamen Bildpuffer und hält dabei
+Speicher für den nächsten Vorlauf und eine halbe Sekunde zusätzliche Bilder
+frei. Die Freigabe wartet auf einen freien Messbereich. **BEREIT** wartet
+zusätzlich auf die neue SPS-Freigabe. Die vorherige Kamera-Konfiguration wird
+wiederhergestellt, sobald die letzten Aufnahmen abgeschlossen sind. Bei älterer
+Kamera-GUI erfolgt die Freigabe nach dem Speichern.
 
 **Bauteilbestätigung** verlangt bei neuen Kampagnen standardmäßig 100 ms
 (einstellbar 50–500 ms) mit mindestens drei aufeinanderfolgenden, gültigen Bildern:
@@ -250,9 +259,8 @@ ebenfalls offen. Eine gültige automatische oder manuelle Einstufung der letzten
 Auswertung füllt den Versuchsplatz unabhängig vom Flip-Ergebnis.
 **Die laufende Versuchsreihe wird dadurch nicht pausiert:** Sie führt zunächst
 alle eingestellten Wiederholungen ihrer Druck-/Impulsdauer-Kombination aus.
-Innerhalb derselben Reihe folgt die nächste Bauteilfreigabe nach Speicherung
-und Auswertung. Die Kamera kann die ersten Bilder des Folgeteils währenddessen
-puffern. Bei gleichbleibendem Druck
+Innerhalb derselben Reihe kann das nächste Bauteil während des Abschlusses
+des vorigen Prüfvideos freigegeben werden. Bei gleichbleibendem Druck
 beginnt die nächste bestätigte Kombination nach dem Rücklesen ohne zusätzliche
 Druck-Einschwingzeit.
 

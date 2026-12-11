@@ -1,5 +1,6 @@
 """Build a flip dataset from reviewed campaigns."""
 
+import copy
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +53,8 @@ def trial_label(record, annotation):
         return None, "Manuell ausgeschlossen"
     if record.get("status") not in {"completed", "failed"}:
         return None, "Versuch abgebrochen oder noch offen"
+    if "training_pulse_completed" in record and not record["training_pulse_completed"]:
+        return None, "SPS-Druckimpuls nicht bestätigt"
     if annotation:
         label = annotation.get("label")
         if label in FLIP_CLASSES:
@@ -124,10 +127,14 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
                 continue
             requested = record.get("requested_parameters")
             actual = record.get("readback_parameters")
-            if not actual or not parameters_match(actual, requested):
+            array_index = store.plan.array_index
+            expected = requested
+            if requested and record.get("training_pulse_completed"):
+                expected = copy.deepcopy(requested)
+                expected["arrays"][array_index - 1]["enabled"] = False
+            if not actual or not parameters_match(actual, expected):
                 exclusions["SPS-Parameter fehlen oder weichen ab"] += 1
                 continue
-            array_index = store.plan.array_index
             try:
                 array = requested["arrays"][array_index - 1]
                 duration = array["pulse_duration_ms"]

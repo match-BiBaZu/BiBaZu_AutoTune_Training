@@ -20,10 +20,12 @@ class DemoPressure:
         self.parameters = empty_parameters()
         self.moving = False
         self.operations = {}
+        self.training_pulse_array = 0
+        self.training_pulse_completed = False
 
-    def operation_result(self):
+    def operation_result(self, **fields):
         key = str(len(self.operations))
-        self.operations[key] = {"status": "succeeded", "snapshot": self.state()}
+        self.operations[key] = {"status": "succeeded", "snapshot": self.state(), **fields}
         return {"operation_id": key}
 
     def acquire(self):
@@ -40,12 +42,24 @@ class DemoPressure:
         self.parameters = copy.deepcopy(parameters)
         return self.operation_result()
 
+    def set_training_pulse(self, array_index):
+        self.training_pulse_array = array_index
+        if array_index:
+            self.training_pulse_completed = False
+        return self.operation_result(training_pulse_completed=self.training_pulse_completed)
+
+    def consume_training_pulse(self, array_index):
+        if self.training_pulse_array == array_index:
+            self.training_pulse_array = 0
+            self.training_pulse_completed = True
+
     def state(self):
         return {
             "connected": bool(self.session_id),
             "parameters": copy.deepcopy(self.parameters),
             "conveyor": {"moving": self.moving},
             "machine_metadata": {"simulated": True},
+            "training_pulse_supported": True,
         }
 
     def heartbeat(self):
@@ -57,10 +71,12 @@ class DemoPressure:
 
     def stop_conveyor(self):
         self.moving = False
+        self.training_pulse_array = 0
         return self.operation_result()
 
     def release(self):
         self.moving, self.session_id = False, None
+        self.training_pulse_array = 0
 
     def close(self):
         pass
@@ -109,6 +125,7 @@ class DemoVision:
         storage_profile=None,
         output_directory=None,
         presence_confirm_seconds=None,
+        overlap_save=False,
     ):
         self.trials[trial_id] = {
             "status": "armed",
@@ -146,6 +163,7 @@ class DemoVision:
                 if not writer.isOpened():
                     raise RuntimeError("Demo-Videoencoder nicht verfügbar")
             selected = next(a for a in record["context"]["parameters"]["arrays"] if a["enabled"])
+            self.pressure.consume_training_pulse(selected["index"])
             target = record["context"].get("target_angle_deg", 90)
             direction = record["context"].get("camera_direction", 1)
             final = direction * target * selected["pressure_mbar"] / 2000

@@ -16,7 +16,15 @@ def schedule(tmp_path, plan_assets, monkeypatch):
     plan, assets = plan_assets
     pressure = DemoPressure()
     vision = DemoVision(pressure)
-    monkeypatch.setattr(vision, "trial", lambda key: {"status": "completed"})
+
+    def trial(key):
+        record = vision.trials[key]
+        if record["status"] == "armed" and pressure.training_pulse_array:
+            pressure.consume_training_pulse(pressure.training_pulse_array)
+            record["status"] = "completed"
+        return record
+
+    monkeypatch.setattr(vision, "trial", trial)
     runner = ExperimentRunner(pressure, vision)
     runner.connect()
     runner.tick()

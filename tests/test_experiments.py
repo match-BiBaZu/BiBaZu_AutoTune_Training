@@ -345,7 +345,7 @@ def test_confirm_each_combination_automatic_repetitions_and_separate_belt(experi
     assert len(records) == 8
     assert len({r["trial_id"] for r in records}) == 8
     assert all(r["resolution"] == "accepted" for r in records)
-    assert all(r["readback_parameters"] == r["requested_parameters"] for r in records)
+    assert all(r["training_pulse_completed"] for r in records)
     arrays = [r["readback_parameters"]["arrays"][1] for r in records]
     assert [a["pressure_mbar"] for a in arrays] == [2000] * 4 + [2100] * 4
     assert [a["pulse_duration_ms"] for a in arrays] == [100, 100, 110, 110, 110, 110, 100, 100]
@@ -378,8 +378,9 @@ def test_rearms_with_one_camera_check_without_scanning_prior_trials(experiment, 
     until("archiving")
     until("waiting")
     assert runner.slot == 1
-    assert calls == ["camera", "capabilities"]
-    assert runner.record["readback_parameters"] == runner.record["requested_parameters"]
+    assert calls == ["camera"]
+    actual = runner.record["readback_parameters"]["arrays"][runner.store.plan.array_index - 1]
+    assert not actual["enabled"] and any(actual["nozzles_enabled"])
 
     until("gate")
     assert calls.count("history") == 1

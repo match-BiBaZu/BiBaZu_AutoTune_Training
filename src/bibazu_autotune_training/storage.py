@@ -110,6 +110,9 @@ def evaluate_capture(rows, config, manifest, record, *, measure_angular_velocity
         dropped_frames=manifest.get("dropped_frames", 0),
         stop_reason=stop,
     )
+    if "training_pulse_completed" in record and not record["training_pulse_completed"]:
+        evaluation.update(label=None, quality="review_required")
+        evaluation["reasons"].append("training_pulse_unconfirmed")
     if measure_angular_velocity:
         evaluation.update(angular_velocity(evaluation, samples))
     return evaluation, samples
@@ -421,6 +424,8 @@ class CampaignStore:
         return [latest[slot] for slot in sorted(latest) if self.needs_repeat(latest[slot])]
 
     def needs_repeat(self, record):
+        if "training_pulse_completed" in record and not record["training_pulse_completed"]:
+            return True
         annotation = self.annotation(record["trial_id"])
         if annotation:
             if annotation["excluded"]:

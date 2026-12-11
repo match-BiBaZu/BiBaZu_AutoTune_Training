@@ -48,6 +48,7 @@ from .video import VideoFrames
 def quality_explanation(row):
     reasons = {
         "capture_incomplete": "Aufnahme unvollständig",
+        "training_pulse_unconfirmed": "SPS hat keinen vollständigen Druckimpuls bestätigt",
         "dropped_frames": "Bilder im Aufnahmepuffer verworfen",
         "observability_not_confirmed": "Sichtbarkeit der Drehung nicht bestätigt",
         "no_valid_angles": "Keine gültigen Winkel erkannt",

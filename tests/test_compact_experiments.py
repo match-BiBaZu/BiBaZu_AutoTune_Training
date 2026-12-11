@@ -1,6 +1,8 @@
 """Direct video capture, media-only deletion and low-space behavior."""
 
 import csv
+import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -84,7 +86,7 @@ def test_older_plans_default_to_no_optional_measurements(experiment):
     runner.check_capture_support(plan)
 
 
-def test_handoff_only_links_successive_attempts_within_one_series(
+def test_pulse_limited_attempts_wait_for_their_own_camera_arm(
     experiment, plan_assets, tmp_path, monkeypatch
 ):
     runner, _, vision, _, until, _ = experiment
@@ -102,10 +104,89 @@ def test_handoff_only_links_successive_attempts_within_one_series(
     until("gate")
 
     first, second, third, fourth = requests
-    assert first[1:] == (True, None)
-    assert second[1:] == (False, first[0])
-    assert third[1:] == (True, None)
-    assert fourth[1:] == (False, third[0])
+    assert all(request[1:] == (False, None) for request in (first, second, third, fourth))
+
+
+@pytest.mark.parametrize("pause_next", [False, True])
+def test_next_pulse_waits_for_fresh_camera_while_previous_video_finishes(
+    experiment, plan_assets, tmp_path, monkeypatch, pause_next
+):
+    runner, pressure, vision, clock, until, _ = experiment
+    caps, start, trial = vision.capabilities, vision.start, vision.trial
+    requests = []
+    allow_second_pulse = False
+    finish_first_video = False
+    old_read_started, release_old_read = threading.Event(), threading.Event()
+
+    def observe(*args, **kwargs):
+        assert kwargs["overlap_save"]
+        requests.append(args[1])
+        return start(*args, **kwargs)
+
+    def delayed(trial_id):
+        if len(requests) == 2 and trial_id == requests[1] and not allow_second_pulse:
+            return {"status": "armed", "ready_for_pulse": False}
+        result = trial(trial_id)
+        if trial_id == requests[0] and result["status"] == "completed" and not finish_first_video:
+            if runner.previous_trial:
+                old_read_started.set()
+                if not release_old_read.wait(5):
+                    raise TimeoutError("Test did not release preceding video status request")
+            return {"status": "saving", "successor_available": True}
+        return result
+
+    monkeypatch.setattr(vision, "capabilities", lambda: caps() | {"review_video_overlap": True})
+    monkeypatch.setattr(vision, "start", observe)
+    monkeypatch.setattr(vision, "trial", delayed)
+    runner.end_campaign(False, runner.store.directory)
+    runner.connect()
+    until("ready")
+    plan, assets = plan_assets
+    plan = replace(
+        plan,
+        storage_profile="review_video_v1",
+        capture_start_mode="presence",
+        presence_confirm_seconds=0.1,
+    )
+    runner.create(tmp_path / "overlap", plan, assets, {})
+    until("gate")
+    runner.confirm()
+    until("waiting")
+    runner.conveyor(True)
+    for _ in range(120):
+        clock[0] += 0.05
+        runner.tick()
+        if len(requests) == 2:
+            break
+        time.sleep(0.001)
+    assert len(requests) == 2
+    try:
+        runner.tick()
+        assert old_read_started.wait(2)
+        assert runner.state == "arming" and pressure.training_pulse_array == 0
+        assert runner.previous_trial.record["trial_id"] == requests[0]
+        assert runner.store.next_slot() == 0
+        allow_second_pulse = True
+        until("waiting")
+        assert pressure.training_pulse_array == plan.array_index and runner.previous_trial
+
+        if pause_next:
+            runner.pause()
+    finally:
+        finish_first_video = True
+        release_old_read.set()
+    until("paused" if pause_next else "gate")
+    first, second = runner.store.trials()
+    assert [first["trial_id"], second["trial_id"]] == requests
+    assert second["overlaps_previous_video"]
+    assert second["training_camera_ready_utc"] <= second["training_pulse_granted_utc"]
+    assert first["training_pulse_completed"] and first["resolution"] == "accepted"
+    if pause_next:
+        assert second["status"] == "aborted"
+        assert not second["training_pulse_completed"]
+        assert pressure.training_pulse_array == 0
+    else:
+        assert second["training_pulse_completed"] and second["resolution"] == "accepted"
 
 
 @pytest.mark.parametrize("enabled", [False, True])
