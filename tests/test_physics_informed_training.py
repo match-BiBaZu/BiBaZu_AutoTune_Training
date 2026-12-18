@@ -1,7 +1,7 @@
 """Exercise stored campaigns, whole-workpiece validation and AutoTune inference."""
 
-import hashlib
 import json
+from copy import deepcopy
 from dataclasses import asdict, replace
 from uuid import uuid4
 
@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import trimesh
 from bibazu_autotune.analytical_model import AnalyticalModel, ModelConfiguration
-from bibazu_autotune.candidate_transfer import candidate_setup_parameters
+from bibazu_autotune.candidate_transfer import candidate_setup_offset, candidate_setup_parameters
 from bibazu_autotune.geometry import analyze_stl
 from bibazu_autotune.ml.artifacts import (
     DEEP_MLP_MODEL_KIND,
@@ -32,11 +32,15 @@ from bibazu_autotune.ml.artifacts import (
     save_model,
 )
 from bibazu_autotune.ml.features import (
+    AXIS_FEATURE_VERSION,
+    AXIS_NO_ANALYTICAL_PRESSURE_VERSION,
+    AXIS_RESIDUAL_VERSION,
+    FEATURE_VERSION,
     FEATURES,
-    NO_ANALYTICAL_PRESSURE_VERSION,
     RESIDUAL_VERSION,
     FeatureContext,
     context_from_snapshot,
+    model_coefficients,
 )
 from bibazu_autotune.ml.grid_heatmap import point_summary
 from bibazu_autotune.ml.offset_coverage import OFFSET_TRAINING_SETUPS
@@ -51,6 +55,7 @@ from threadpoolctl import threadpool_limits
 
 from bibazu_autotune_training.model_validation import cross_validate_model, evaluate_external_model
 from bibazu_autotune_training.models import SweepRange
+from bibazu_autotune_training.physics_informed_features.archived_geometry import campaign_setup
 from bibazu_autotune_training.physics_informed_features.dataset import read_campaigns
 from bibazu_autotune_training.physics_informed_features.gaussian_process import (
     MAX_GP_TRIALS,
@@ -75,21 +80,33 @@ def campaign_for_part(
     tmp_path, plan, index, metadata=None, *, outcomes=FLIP_CLASSES, pressure=None, config=None
 ):
     mesh = tmp_path / f"part-{index}.stl"
-    mesh.write_text(f"distinct geometry fixture {index}", encoding="utf-8")
-    digest = hashlib.sha256(mesh.read_bytes()).hexdigest()
+    trimesh.creation.box(extents=[35 + 5 * index, 30, 20]).export(mesh)
+    analysis = analyze_stl(mesh, density=1200)
+    digest = analysis.sha256
+    config = config or ModelConfiguration()
+    context = {**plan.context, "mesh_sha256": digest, "part_name": f"Part {index}"}
+    candidate = next(
+        candidate
+        for candidate in AnalyticalModel().evaluate(
+            analysis, context, plan.parameters, config, setup_only=True
+        )
+        if candidate.mount.array_index == plan.array_index and candidate.status == "ready"
+    )
+    parameters = deepcopy(plan.parameters)
+    array = parameters["arrays"][plan.array_index - 1]
+    array["offset_mm"] = candidate_setup_offset(candidate)
+    array["nozzles_enabled"] = [i in candidate.impact.active_nozzles for i in range(1, 7)]
     snapshot = {
         "mesh_sha256": digest,
-        "configuration": asdict(config or ModelConfiguration()),
-        "material": {"mass_kg": 0.025 + index * 0.005},
-        "candidate": {
-            "mechanics": {"inertia_axis_kg_m2": 1e-5 + index * 1e-6, "delta_h_m": 0.007},
-            "impact": {"lever_arm_m": 0.020 + index * 0.001, "area_eff_m2": 1e-5},
-            "turn": {"signed_angle_deg": plan.classification.target_angle_deg},
-        },
+        "import_unit": "mm",
+        "configuration": asdict(config),
+        "material": asdict(analysis.material),
+        "candidate": asdict(candidate),
     }
     plan = replace(
         plan,
-        context={**plan.context, "mesh_sha256": digest, "part_name": f"Part {index}"},
+        context=context,
+        parameters=parameters,
         snapshot=snapshot,
         pressure=pressure or SweepRange(1000, 3000, 1000),
         pulse=SweepRange(100, 100, 10),
@@ -100,6 +117,135 @@ def campaign_for_part(
     for point, label in zip(plan.points(), outcomes, strict=True):
         save_example(store, point, label)
     return store
+
+
+def reconstructed_context(store, page):
+    setup = campaign_setup(store, page.current_coefficients())
+    return setup.feature_context(store.plan.parameters)
+
+
+def test_training_and_prediction_use_rotation_axis(plan_assets, tmp_path):
+    plan, _ = plan_assets
+    y = campaign_for_part(tmp_path, plan, 0)
+    parameters = deepcopy(plan.parameters)
+    parameters["arrays"][0].update(enabled=True, nozzles_enabled=[True, False, False] * 2)
+    parameters["arrays"][1]["enabled"] = False
+    context = manual_context(
+        "part",
+        plan.context["mesh_sha256"],
+        [0, 0, 0, 1],
+        [0, 0, 2**-0.5, 2**-0.5],
+        rotation_axis="z",
+        signed_angle_deg=90,
+    )
+    z = campaign_for_part(
+        tmp_path, replace(plan, context=context, parameters=parameters, array_index=1), 1
+    )
+    paths = [y.directory, z.directory]
+    coefficients = model_coefficients(ModelConfiguration())
+    data = read_campaigns(paths, coefficients=coefficients)
+    assert data.feature_version == AXIS_FEATURE_VERSION
+    expected = [(0, 1, 0)] * 3 + [(0, 0, 1)] * 3
+    np.testing.assert_array_equal(data.features[:, -3:], expected)
+    archived = read_campaigns(paths)
+    np.testing.assert_array_equal(archived.features[:, -3:], expected)
+
+    artifact = train_and_save(data, "Kippachsen", tmp_path / "models")
+    model = load_model(artifact)
+    assert model.feature_version == AXIS_FEATURE_VERSION
+    for store, expected_axis in ((y, (0, 1, 0)), (z, (0, 0, 1))):
+        live = campaign_setup(store, coefficients).feature_context(store.plan.parameters)
+        assert live.axis_values() == expected_axis
+        points = score_grid(model, live, GridRange(1000, 1000, 1), GridRange(100, 100, 1))
+        row = next(
+            i
+            for i, key in enumerate(data.trial_ids)
+            if key[0] == store.campaign_id and tuple(data.features[i, :2]) == (1000, 100)
+        )
+        np.testing.assert_allclose(
+            [points[0].probabilities[label] for label in FLIP_CLASSES],
+            model.probabilities(data.features[row : row + 1])[0],
+        )
+
+    # Older snapshots can retain the turn in the pose context alone.
+    path = y.directory / "campaign.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    snapshot = manifest["plan"]["snapshot"]
+    del snapshot["configuration"]
+    del snapshot["candidate"]["turn"], snapshot["candidate"]["mount"]
+    del snapshot["candidate"]["mechanics"]["edge_m"]
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    legacy = read_campaigns([y.directory], AXIS_NO_ANALYTICAL_PRESSURE_VERSION)
+    np.testing.assert_array_equal(legacy.features[:, -3:], [(0, 1, 0)] * 3)
+
+
+def test_recompute_uses_actual_setup_and_current_coefficients(
+    training_window, plan_assets, tmp_path
+):
+    window, wait, _ = training_window
+    plan, _ = plan_assets
+    store = campaign_for_part(tmp_path, plan, 0)
+    path = store.directory / "campaign.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    # Stale calculated values must never influence the reconstructed features.
+    snapshot = manifest["plan"]["snapshot"]
+    snapshot["material"]["mass_kg"] = 1.0
+    snapshot["candidate"]["mechanics"]["inertia_axis_kg_m2"] = 1.0
+    snapshot["candidate"]["impact"]["area_eff_m2"] = 1.0
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    original = path.read_bytes()
+
+    page = window.training
+    coefficients = page.current_coefficients()
+    baseline = read_campaigns([store.directory], coefficients=coefficients)
+    assert len(baseline.labels) == 3
+    updated = read_campaigns(
+        [store.directory], coefficients={**coefficients, "drag_coefficient": 2.0}
+    )
+    assert np.all(updated.features[:, 2] < baseline.features[:, 2])
+    columns = {name: index for index, (name, _) in enumerate(FEATURES)}
+    for name in (
+        "mass_kg",
+        "inertia_axis_kg_m2",
+        "offset_mm",
+        "lever_arm_m",
+        "area_eff_m2",
+        "pressure_mbar",
+        "pulse_duration_ms",
+    ):
+        np.testing.assert_array_equal(
+            updated.features[:, columns[name]], baseline.features[:, columns[name]]
+        )
+    assert updated.trial_ids == baseline.trial_ids
+    assert updated.labels == baseline.labels
+    assert path.read_bytes() == original
+
+    window.settings.model_panel.density.setText("2400")
+    assert not hasattr(page, "override_density")
+    page.add_campaigns([store.directory])
+    page.inspect_button.click()
+    wait(lambda: page.worker is None)
+    np.testing.assert_array_equal(page.dataset.features, baseline.features)
+    page.train_button.click()
+    wait(lambda: page.worker is None)
+    metadata = read_metadata(window.validation.selected_models()[0])
+    assert "density_override" not in metadata["analytical_training"]
+    assert metadata["training_material_densities"][0]["archived_kg_m3"] == 1200
+    assert metadata["training_material_densities"][0]["used_kg_m3"] == 1200
+    assert path.read_bytes() == original
+
+    del manifest["plan"]["snapshot"]["candidate"]
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    independent = read_campaigns([store.directory], coefficients=coefficients)
+    np.testing.assert_array_equal(independent.features, baseline.features)
+
+    asset = next(item for item in store.manifest["assets"] if item["kind"] == "mesh")
+    (store.directory / asset["path"]).write_bytes(b"corrupt mesh")
+    incomplete = read_campaigns([store.directory], coefficients=coefficients)
+    assert not incomplete.labels
+    assert {trial for _, trial, _ in incomplete.geometry_exclusions} == {
+        trial for _, trial in baseline.trial_ids
+    }
 
 
 def save_example(store, point, label, *, confirmed=True, reviewed=False, excluded=False):
@@ -186,7 +332,7 @@ def test_train_four_parts_and_use_the_model_on_another_geometry(plan_assets, tmp
         campaign_for_part(tmp_path, plan, 3, outcomes=("not_flipped", "flipped", "flipped"))
     )
     paths = [store.directory for store in stores]
-    data = read_campaigns(paths + paths[:1])
+    data = read_campaigns(paths + paths[:1], FEATURE_VERSION)
     assert data.counts == {"not_flipped": 4, "flipped": 5, "overflipped": 3}
     assert len(data.groups) == 12 and len(data.campaigns) == 4
     groups = np.asarray(data.groups)
@@ -316,6 +462,7 @@ def test_scaled_model_export_preserves_class_probabilities(
         },
         tmp_path / "models",
         model_kind=model_kind,
+        feature_version=data.feature_version,
     )
     loaded = load_model(artifact)
     expected_classes = tuple(label for label in FLIP_CLASSES if label in outcomes)
@@ -377,9 +524,7 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
     window.validation.cross_button.click()
     wait(lambda: window.validation.worker is None)
 
-    context = context_from_snapshot(
-        target.plan.snapshot, target.plan.parameters, target.plan.array_index
-    )
+    context = reconstructed_context(target, page)
     dialog = RecommendationDialog(
         context, target.plan.snapshot["mesh_sha256"], "Neues Bauteil", window
     )
@@ -419,28 +564,30 @@ def test_training_without_analytical_pressure(training_window, plan_assets, tmp_
     plan, _ = plan_assets
     sources = [campaign_for_part(tmp_path, plan, index) for index in range(2)]
     paths = [source.directory for source in sources]
-    physics = read_campaigns(paths)
+    page = window.training
+    physics = read_campaigns(paths, coefficients=page.current_coefficients())
     manifest_path = paths[0] / "campaign.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     snapshot = manifest["plan"]["snapshot"]
-    del snapshot["configuration"]
+    del snapshot["configuration"]["mesh_coefficient"]
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     def unexpected_pressure_calculation(*_args):
         raise AssertionError("Der Merkmalsatz darf keinen analytischen Druck berechnen.")
 
     monkeypatch.setattr(FeatureContext, "analytical_gauge", unexpected_pressure_calculation)
-    page = window.training
     residual_options = [page.model_checkboxes[kind] for kind in RESIDUAL_MODEL_KINDS]
     for option in residual_options:
         option.setChecked(True)
-    page.feature_mode.setCurrentIndex(page.feature_mode.findData(NO_ANALYTICAL_PRESSURE_VERSION))
+    page.feature_mode.setCurrentIndex(
+        page.feature_mode.findData(AXIS_NO_ANALYTICAL_PRESSURE_VERSION)
+    )
     assert all(not option.isEnabled() and not option.isChecked() for option in residual_options)
     page.add_campaigns(paths)
     page.inspect_button.click()
     wait(lambda: page.worker is None)
     data = page.dataset
-    assert data.feature_version == NO_ANALYTICAL_PRESSURE_VERSION
+    assert data.feature_version == AXIS_NO_ANALYTICAL_PRESSURE_VERSION
     assert data.trial_ids == physics.trial_ids
     assert data.labels == physics.labels
     assert data.groups == physics.groups
@@ -453,12 +600,7 @@ def test_training_without_analytical_pressure(training_window, plan_assets, tmp_
     wait(lambda: window.validation.worker is None)
 
     source = sources[0]
-    context = context_from_snapshot(
-        snapshot,
-        source.plan.parameters,
-        source.plan.array_index,
-        feature_version=data.feature_version,
-    )
+    context = reconstructed_context(source, page)
     dialog = RecommendationDialog(context, source.plan.snapshot["mesh_sha256"], "Teil", window)
     try:
         model = load_model(dialog.selected_model.path)
@@ -489,8 +631,10 @@ def test_training_only_fits_one_estimator(plan_assets, tmp_path, monkeypatch, ki
     plan, _ = plan_assets
     stores = [campaign_for_part(tmp_path, plan, index) for index in range(2)]
     paths = [store.directory for store in stores]
-    data = read_campaigns(paths, RESIDUAL_VERSION) if kind == RESIDUAL_GP_MODEL_KIND else (
-        read_campaigns(paths)
+    data = (
+        read_campaigns(paths, RESIDUAL_VERSION)
+        if kind == RESIDUAL_GP_MODEL_KIND
+        else (read_campaigns(paths))
     )
     spec = CLASSIFIERS[kind]
     fits = []
@@ -575,14 +719,20 @@ def test_legacy_model_keeps_report_and_supports_external_validation(plan_assets,
     plan, _ = plan_assets
     source = campaign_for_part(tmp_path, plan, 0)
     target = campaign_for_part(tmp_path, plan, 1)
-    data = read_campaigns([source.directory])
+    data = read_campaigns([source.directory], FEATURE_VERSION)
     estimator = create_gp().fit(data.features, data.labels)
     previous_report = {"status": "validated", "folds": 2, "log_loss": 0.8}
-    artifact = save_model(estimator, {
-        "part_groups": list(set(data.groups)),
-        "validation": previous_report,
-        "feature_bounds": np.column_stack((data.features.min(0), data.features.max(0))).tolist(),
-    }, tmp_path / "models")
+    artifact = save_model(
+        estimator,
+        {
+            "part_groups": list(set(data.groups)),
+            "validation": previous_report,
+            "feature_bounds": np.column_stack(
+                (data.features.min(0), data.features.max(0))
+            ).tolist(),
+        },
+        tmp_path / "models",
+    )
     with pytest.raises(ValueError, match="kein Trainingsdatensatz"):
         cross_validate_model(artifact)
     report = evaluate_external_model(artifact, [target.directory])
@@ -625,9 +775,7 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
     wait(lambda: window.validation.worker is None, timeout=60)
     assert window.validation.report.toPlainText().count("Konfusionsmatrix") == len(expected_kinds)
 
-    context = context_from_snapshot(
-        target.plan.snapshot, target.plan.parameters, target.plan.array_index
-    )
+    context = reconstructed_context(target, page)
     dialog = RecommendationDialog(
         context, target.plan.snapshot["mesh_sha256"], "Neues Bauteil", window
     )
@@ -714,18 +862,23 @@ def test_residual_training_compares_both_angles_on_shared_trials(
         tmp_path, plan, 4, config=ModelConfiguration(pressure_scale_a=1e308)
     )
     page = window.training
+    page.model_configuration = lambda: ModelConfiguration(
+        pressure_scale_a=2, pressure_scale_b_pa=1234
+    )
     assert RESIDUAL_LEARNING_LABEL in {label.text() for label in page.findChildren(QLabel)}
     page.model_checkboxes[RESIDUAL_GP_MODEL_KIND].setChecked(True)
     page.model_checkboxes[RESIDUAL_MLP_MODEL_KIND].setChecked(True)
-    page.add_campaigns([source.directory for source in [*sources, overflow]])
+    overflow_data = read_campaigns(
+        [overflow.directory], RESIDUAL_VERSION, coefficients=page.current_coefficients()
+    )
+    assert len(overflow_data.labels) == 3
+    page.add_campaigns([source.directory for source in sources])
     page.inspect_button.click()
     wait(lambda: page.worker is None)
-    assert page.dataset.feature_version == RESIDUAL_VERSION
+    assert page.dataset.feature_version == AXIS_RESIDUAL_VERSION
     assert len(page.dataset.trial_ids) == 12
     assert overflow.campaign_id not in page.dataset.campaigns
-    assert "Skalierter SPS-Druck" in page.report.toPlainText()
-    assert page.dataset.scaling_defaults == ((legacy.campaign_id, ("a", "b_pa")),)
-    assert "Standardwerte der SPS-Druckskalierung" in page.report.toPlainText()
+    assert page.dataset.scaling_defaults == ()
     rows = page.dataset.features[6:9]
     np.testing.assert_allclose(rows[:, -1], rows[:, 2] * 2 + 12.34)
     page.train_button.click()
@@ -740,9 +893,7 @@ def test_residual_training_compares_both_angles_on_shared_trials(
     assert "Bestehender OvR-GP" in report
     assert all(f"λ = {weight}" in report for weight in ("0", "0,5", "1"))
 
-    context = context_from_snapshot(
-        scaled.plan.snapshot, scaled.plan.parameters, scaled.plan.array_index
-    )
+    context = reconstructed_context(scaled, page)
     dialog = RecommendationDialog(context, scaled.plan.snapshot["mesh_sha256"], "Bauteil", window)
     try:
         models = {
@@ -754,12 +905,13 @@ def test_residual_training_compares_both_angles_on_shared_trials(
         mlp = models[RESIDUAL_MLP_MODEL_KIND]
         assert mlp.metadata["prior_weight"] == mlp.estimator.prior_weight == 0.5
         assert mlp.metadata["comparison"] == residual.metadata["comparison"]
-        assert mlp.feature_version == RESIDUAL_VERSION
+        assert mlp.feature_version == AXIS_RESIDUAL_VERSION
         np.testing.assert_allclose(mlp.probabilities(page.dataset.features).sum(axis=1), 1)
         comparison = residual.metadata["comparison"]
         assert len(residual.metadata["validation"]["test_parts_by_fold"]) == 4
-        assert gp.metadata["validation"]["test_parts_by_fold"] == (
-            residual.metadata["validation"]["test_parts_by_fold"]
+        assert (
+            gp.metadata["validation"]["test_parts_by_fold"]
+            == (residual.metadata["validation"]["test_parts_by_fold"])
         )
         gp_report = dict(gp.metadata["validation"])
         gp_report.pop("checked_utc")

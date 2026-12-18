@@ -95,6 +95,9 @@ def test_window_starts_offline_and_has_five_workspaces(training_window, tmp_path
         "Modellvalidierung",
     ]
     assert window.repeat_page.isAncestorOf(window.repeat_uncertain_button)
+    assert window.repeat_page.isAncestorOf(window.repeat_pressure)
+    assert window.repeat_page.isAncestorOf(window.repeat_pulse_duration)
+    assert window.repeat_pressure.text() == window.repeat_pulse_duration.text() == "—"
     assert window.repeat_resume_button.isEnabled()
     assert not window.repeat_uncertain_button.isEnabled()
     assert window.state == "disconnected"
@@ -102,6 +105,48 @@ def test_window_starts_offline_and_has_five_workspaces(training_window, tmp_path
     assert not window.confirm_button.isEnabled()
     assert not (tmp_path / "campaigns").exists()
     assert not errors
+
+
+def test_repeat_metrics_follow_current_point_through_pause(training_window, tmp_path):
+    window, _, _ = training_window
+    progress = {
+        "slot": 0,
+        "total": 4,
+        "point": {"index": 0, "pressure_mbar": 2000, "pulse_duration_ms": 100},
+        "repetition": 1,
+        "repetitions": 1,
+        "directory": str(tmp_path),
+        "can_skip": True,
+        "sweep_slot": 4,
+        "repeat_active": True,
+        "repeat_remaining": 2,
+        "pending_repeats": 2,
+    }
+    window.handle_event("state", "waiting")
+    window.handle_event("progress", progress)
+    assert window.repeat_pressure.text() == "2000 mbar"
+    assert window.repeat_pulse_duration.text() == "100 ms"
+
+    window.handle_event("state", "paused")
+    window.handle_event("progress", progress)
+    assert window.repeat_pressure.text() == "2000 mbar"
+    assert window.repeat_pulse_duration.text() == "100 ms"
+
+    window.handle_event("state", "applying")
+    window.handle_event(
+        "progress",
+        {
+            **progress,
+            "slot": 2,
+            "point": {"index": 2, "pressure_mbar": 2200, "pulse_duration_ms": 120},
+        },
+    )
+    assert window.repeat_pressure.text() == "2200 mbar"
+    assert window.repeat_pulse_duration.text() == "120 ms"
+
+    window.handle_event("state", "complete")
+    window.handle_event("progress", {**progress, "slot": 4, "repeat_active": False})
+    assert window.repeat_pressure.text() == window.repeat_pulse_duration.text() == "—"
 
 
 def test_model_training_adds_campaigns_from_output_or_archive(
@@ -215,7 +260,11 @@ def test_extra_settings_are_saved_and_restored(training_window, tmp_path):
     window, wait, errors = training_window
     names = [window.setup.tabText(index) for index in range(window.setup.count())]
     camera = names.index("2 · Kamera und Kampagne")
-    assert names[camera + 1 : camera + 3] == ["Zusatzfunktionen", "3 · Durchführung"]
+    assert names[camera - 1 : camera + 2] == [
+        "Zusatzfunktionen",
+        "2 · Kamera und Kampagne",
+        "3 · Durchführung",
+    ]
     assert not window.measure_angular_velocity.isChecked()
     assert not window.measure_shape_features.isChecked()
     window.measure_angular_velocity.setChecked(True)
@@ -644,7 +693,10 @@ def test_gui_continues_uncertain_series_and_offers_deferred_repeat(
         )
     )
     assert window.repeat_pause.isEnabled()
-    assert "2000 mbar" in window.repeat_combination.text()
+    assert window.repeat_pressure.text() == "2000 mbar"
+    assert window.repeat_pulse_duration.text() == "100 ms"
+    wait(lambda: window.repeat_active and window.repeat_pressure.text() == "2100 mbar")
+    assert window.repeat_pulse_duration.text() == "100 ms"
     wait(
         lambda: (
             window.saved_attempts == 8
@@ -655,6 +707,7 @@ def test_gui_continues_uncertain_series_and_offers_deferred_repeat(
     assert window.run_campaign_progress.text() == "4/4"
     assert window.repeat_pending.text() == "4"
     assert window.repeat_remaining.text() == "—"
+    assert window.repeat_pressure.text() == window.repeat_pulse_duration.text() == "—"
     assert window.pages.currentWidget() is window.repeat_page
     repeats = store.trials()[4:]
     assert {r["replaces_trial_id"] for r in repeats} == {r["trial_id"] for r in originals}

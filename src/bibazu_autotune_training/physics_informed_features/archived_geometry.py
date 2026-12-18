@@ -2,19 +2,39 @@
 
 import hashlib
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 import yaml
-from bibazu_autotune.analytical_model import ModelConfiguration, NozzleMount, resolve_turn
-from bibazu_autotune.geometry import analyze_stl
+from bibazu_autotune.analytical_model import ModelConfiguration, NozzleMount, Turn, resolve_turn
+from bibazu_autotune.geometry import MeshAnalysis, analyze_stl, material_properties
+from bibazu_autotune.ml.features import (
+    context_for_fixed_setup,
+    finite_number,
+    with_model_coefficients,
+)
 from bibazu_autotune.ml.material_fill import material_fills
 from bibazu_autotune.ml.offset_coverage import is_20x20_support, offset_training_setup
+from bibazu_autotune.model_defaults import validate_density
 from bibazu_autotune.orientation_animation import rotate
 from bibazu_autotune.trial_context import normalize_quaternion
 
 from ..storage import inside
+
+
+@dataclass(frozen=True)
+class ArchivedSetup:
+    analysis: MeshAnalysis
+    source: list[float]
+    turn: Turn
+    mount: NozzleMount
+    configuration: ModelConfiguration
+
+    def feature_context(self, parameters):
+        return context_for_fixed_setup(
+            self.analysis, self.source, self.turn, self.mount, self.configuration, parameters
+        )
 
 
 def _asset(store, kind):
@@ -59,9 +79,9 @@ def _roadmap_source(store, context):
     return normalize_quaternion(poses[0])
 
 
-def _recorded_mount(plan):
+def _recorded_mount(plan, *, require_normal=True):
     snapshot = plan.snapshot
-    candidate = snapshot["candidate"]
+    candidate = snapshot.get("candidate") or {}
     mounts = [m for m in (candidate.get("mount"), snapshot.get("candidate_mount")) if m]
     if any(m.get("array_index", plan.array_index) != plan.array_index for m in mounts):
         raise ValueError("Kandidatenmontage widerspricht dem Versuchsarray.")
@@ -73,17 +93,17 @@ def _recorded_mount(plan):
         indices = {i for i, enabled in enumerate(array["nozzles_enabled"], 1) if enabled}
     mounts.extend(
         m
-        for m in snapshot["configuration"].get("mounts", [])
+        for m in (snapshot.get("configuration") or {}).get("mounts", [])
         if m["array_index"] == plan.array_index and m["nozzle_index"] in indices
     )
     normals = {m["normal_axis"] for m in mounts if m.get("normal_axis")}
     axes = {m["rotation_axis"] for m in mounts if m.get("rotation_axis")}
-    if len(normals) != 1 or len(axes) > 1:
+    if len(normals) > 1 or (require_normal and not normals) or len(axes) > 1:
         raise ValueError("Bandfläche oder Kippachsenausrichtung der Montage nicht eindeutig.")
-    return normals.pop(), next(iter(axes), None)
+    return next(iter(normals), None), next(iter(axes), None)
 
 
-def _recorded_turn(context, candidate, mount_axis, config):
+def _recorded_axis(candidate, mount_axis):
     # Edge endpoints in the analytical model are sorted by coordinate, not by turn sign.
     raw = candidate.get("turn") or {}
     axis = raw.get("axis") or mount_axis
@@ -100,6 +120,14 @@ def _recorded_turn(context, candidate, mount_axis, config):
         if axis and axis != edge_axis:
             raise ValueError("Archivierte Kippkante und Kippachse widersprechen sich.")
         axis = edge_axis
+    if axis and mount_axis and axis != mount_axis:
+        raise ValueError("Kippachse widerspricht der archivierten Montage.")
+    return axis
+
+
+def _recorded_turn(context, candidate, mount_axis, config):
+    raw = candidate.get("turn") or {}
+    axis = _recorded_axis(candidate, mount_axis)
     angle = raw.get("signed_angle_deg")
     # A recorded manual command is sufficient even in archives lacking a target pose.
     if context.get("kind") == "manual" and not context.get("target_quaternion_xyzw"):
@@ -145,14 +173,12 @@ def _campaign_mesh(store):
     return analysis
 
 
-def campaign_fills(store, config):
+def _source_and_turn(store, config, mount_axis, *, check_edge=True):
     plan = store.plan
     snapshot = plan.snapshot
     if config.manual_axis and snapshot["configuration"].get("manual_angle_deg") is None:
         config = replace(config, manual_axis=None)
     context = dict(plan.context or {})
-    analysis = _campaign_mesh(store)
-    normal, mount_axis = _recorded_mount(plan)
     source = context.get("source_quaternion_xyzw")
     if source is None:
         commands = context.get("commands") or []
@@ -165,7 +191,7 @@ def campaign_fills(store, config):
             and context.get("kind") == "manual"
             and context.get("target_quaternion_xyzw")
         ):
-            recorded = snapshot["candidate"].get("turn") or {}
+            recorded = (snapshot.get("candidate") or {}).get("turn") or {}
             axis = (
                 context.get("rotation_axis")
                 or recorded.get("axis")
@@ -182,8 +208,123 @@ def campaign_fills(store, config):
     if source is None:
         raise ValueError("Ausgangspose fehlt.")
     context["source_quaternion_xyzw"] = list(normalize_quaternion(source))
-    turn = _recorded_turn(context, snapshot["candidate"], mount_axis, config)
-    return material_fills(analysis, context["source_quaternion_xyzw"], normal, turn)
+    candidate = snapshot.get("candidate") or {}
+    if not check_edge:
+        candidate = {"turn": candidate.get("turn")}
+    turn = _recorded_turn(context, candidate, mount_axis, config)
+    return context["source_quaternion_xyzw"], turn
+
+
+def campaign_fills(store, config):
+    analysis = _campaign_mesh(store)
+    normal, mount_axis = _recorded_mount(store.plan)
+    source, turn = _source_and_turn(store, config, mount_axis)
+    return material_fills(analysis, source, normal, turn)
+
+
+def campaign_rotation_axis(store):
+    plan = store.plan
+    snapshot = plan.snapshot
+    context = plan.context or {}
+    candidate = snapshot.get("candidate") or {}
+    _, mount_axis = _recorded_mount(plan, require_normal=False)
+    commands = context.get("commands") or []
+    actuation = context.get("actuation")
+    axes = {
+        axis
+        for axis in (
+            _recorded_axis(candidate, mount_axis),
+            context.get("rotation_axis"),
+            commands[0].get("axis") if len(commands) == 1 else None,
+            actuation[-1] if actuation in ("free_x", "free_y", "free_z") else None,
+        )
+        if axis is not None
+    }
+    if len(axes) > 1:
+        raise ValueError("Widersprüchliche archivierte Kippachse.")
+    if axes:
+        return axes.pop()
+    raw_config = snapshot.get("configuration") or {}
+    config = ModelConfiguration(
+        manual_axis=raw_config.get("manual_axis") if raw_config.get("manual_angle_deg") else None,
+        manual_angle_deg=raw_config.get("manual_angle_deg") or 90.0,
+    )
+    return _recorded_turn(context, candidate, mount_axis, config).axis
+
+
+def campaign_setup(store, coefficients):
+    """Recover the physical inputs independently of the archived model results."""
+    plan = store.plan
+    snapshot = plan.snapshot
+    raw_config = dict(snapshot["configuration"])
+    for name in (
+        "opening_count",
+        "diameter_m",
+        "pitch_m",
+        "distance_m",
+        "ambient_pa",
+        "gravity_m_s2",
+        "uphill_deg",
+        "cross_slope_deg",
+    ):
+        finite_number(raw_config.get(name), name)
+    raw_config["mounts"] = tuple(NozzleMount(**m) for m in raw_config["mounts"])
+    config = with_model_coefficients(ModelConfiguration(**raw_config), coefficients)
+    candidate = snapshot.get("candidate") or {}
+    raw_mount = candidate.get("mount") or snapshot.get("candidate_mount")
+    if candidate.get("mount") and snapshot.get("candidate_mount"):
+        if NozzleMount(**candidate["mount"]) != NozzleMount(**snapshot["candidate_mount"]):
+            raise ValueError("Widersprüchliche archivierte Referenzdüsen.")
+    if raw_mount is None:
+        active = [
+            i
+            for i, enabled in enumerate(
+                plan.parameters["arrays"][plan.array_index - 1]["nozzles_enabled"], 1
+            )
+            if enabled
+        ]
+        groups = {1 if index <= 3 else 4 for index in active}
+        if len(groups) != 1:
+            raise ValueError("Referenzdüse des Versuchs nicht eindeutig.")
+        mount = next(
+            (
+                m
+                for m in config.mounts
+                if m.array_index == plan.array_index and m.nozzle_index in groups
+            ),
+            None,
+        )
+        if mount is None:
+            raise ValueError("Montageposition der Referenzdüse fehlt.")
+    else:
+        mount = NozzleMount(**raw_mount)
+    normal, mount_axis = _recorded_mount(plan)
+    if mount.array_index != plan.array_index or mount.nozzle_index not in (1, 4):
+        raise ValueError("Ungültige Referenzdüse im Versuchsaufbau.")
+    if normal != mount.normal_axis or (mount_axis and mount_axis != mount.rotation_axis):
+        raise ValueError("Widersprüchliche Montage des Versuchs.")
+    recorded_mount = next(
+        (
+            m
+            for m in config.mounts
+            if (m.array_index, m.nozzle_index) == (mount.array_index, mount.nozzle_index)
+        ),
+        None,
+    )
+    if recorded_mount is not None and recorded_mount != mount:
+        raise ValueError("Widersprüchliche Montageposition der Referenzdüse.")
+    if recorded_mount is None:
+        config = replace(config, mounts=(*config.mounts, mount))
+        config.validate()
+    source, turn = _source_and_turn(store, config, mount.rotation_axis, check_edge=False)
+    analysis = _campaign_mesh(store)
+    density = (snapshot.get("material") or {}).get("density_kg_m3")
+    if density is None:
+        raise ValueError("Materialdichte fehlt.")
+    analysis = replace(
+        analysis, material=material_properties(analysis.geometry, validate_density(density))
+    )
+    return ArchivedSetup(analysis, source, turn, mount, config)
 
 
 def campaign_offset_setup(store, part_hash):

@@ -152,6 +152,28 @@ def test_review_count_is_campaign_wide_and_updates_after_decision(review_case, d
     assert not errors
 
 
+def test_quick_review_updates_only_edited_row_and_reuses_other_widgets(review_case, monkeypatch):
+    page, store, records, errors, changes = review_case
+    other_actions = page.table.cellWidget(1, 8)
+    edited_actions = page.table.cellWidget(4, 8)
+
+    def unexpected_scan():
+        raise AssertionError("Eine Einzelprüfung darf nicht die gesamte Kampagne einlesen.")
+
+    monkeypatch.setattr(page.store, "trials", unexpected_scan)
+    page.quick_review(records[4]["trial_id"], "not_flipped")
+    assert store.annotation(records[4]["trial_id"])["label"] == "not_flipped"
+    assert page.table.cellWidget(1, 8) is other_actions
+    assert page.table.cellWidget(4, 8) is edited_actions
+    assert page.selected()["trial_id"] == records[4]["trial_id"]
+    assert page.pending_summary.text() == "Noch zu prüfen · 0"
+    assert page.table.item(4, 4).text() == "not_flipped"
+    assert changes == [str(store.directory)]
+    page.filter.setCurrentText("Zu prüfen")
+    assert page.table.rowCount() == 0
+    assert not errors
+
+
 def test_unresolved_trial_marking_takes_precedence_over_repeat(review_case):
     page, store, records, errors, _ = review_case
     assert page.table.item(4, 0).background().color().name() == "#fef3c7"

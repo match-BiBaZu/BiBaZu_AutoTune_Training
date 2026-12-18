@@ -12,11 +12,15 @@ from bibazu_autotune.ml.artifacts import (
     model_directory,
 )
 from bibazu_autotune.ml.features import (
-    FEATURE_VERSION,
-    FILL_VERSION,
-    NO_ANALYTICAL_PRESSURE_VERSION,
+    AXIS_FEATURE_VERSION,
+    AXIS_FILL_VERSION,
+    AXIS_NO_ANALYTICAL_PRESSURE_VERSION,
+    NO_ANALYTICAL_PRESSURE_VERSIONS,
     RESIDUAL_VERSION_BY_BASE,
+    feature_list,
+    model_coefficients,
 )
+from bibazu_autotune.model_defaults import ModelDefaultsStore
 from PyQt6.QtCore import QSignalBlocker, Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -80,13 +84,23 @@ class TrainingPage(QWidget):
     busy_changed = pyqtSignal(bool)
     models_saved = pyqtSignal(object)
 
-    def __init__(self, current_campaign, campaign_directory, parent=None):
+    def __init__(
+        self,
+        current_campaign,
+        campaign_directory,
+        parent=None,
+        *,
+        model_configuration=None,
+    ):
         super().__init__(parent)
         self.current_campaign = current_campaign
         self.campaign_directory = campaign_directory
         self.worker = None
         self.validation_busy = False
         self.dataset = None
+        self.model_configuration = model_configuration or (
+            lambda: ModelDefaultsStore().load().configuration
+        )
 
         layout = QVBoxLayout(self)
         title = QLabel("Flipklassifikation")
@@ -95,14 +109,13 @@ class TrainingPage(QWidget):
         self.name = QLineEdit("Flipmodell")
         form.addRow("Modellname", self.name)
         self.feature_mode = QComboBox()
-        self.feature_mode.addItem("Physik · 12 Merkmale", FEATURE_VERSION)
-        self.feature_mode.addItem(
-            "Ohne analytischen Druck · 11 Merkmale", NO_ANALYTICAL_PRESSURE_VERSION
-        )
-        self.feature_mode.addItem("Physik und STL-Füllgrade · 20 Merkmale", FILL_VERSION)
-        self.feature_mode.addItem(
-            "Physik und STL-Füllgrade als Paar trainieren", "paired"
-        )
+        for label, version in (
+            ("Physik und Kippachse", AXIS_FEATURE_VERSION),
+            ("Ohne analytischen Druck, mit Kippachse", AXIS_NO_ANALYTICAL_PRESSURE_VERSION),
+            ("Physik, Kippachse und STL-Füllgrade", AXIS_FILL_VERSION),
+        ):
+            self.feature_mode.addItem(f"{label} · {len(feature_list(version))} Merkmale", version)
+        self.feature_mode.addItem("Physik und STL-Füllgrade als Paar trainieren", "paired")
         form.addRow("Merkmalsatz", self.feature_mode)
         model_options = QGridLayout()
         self.model_checkboxes = {}
@@ -252,7 +265,7 @@ class TrainingPage(QWidget):
 
     def update_controls(self):
         busy = self.worker is not None or self.validation_busy
-        supports_residual = self.feature_mode.currentData() != NO_ANALYTICAL_PRESSURE_VERSION
+        supports_residual = self.feature_mode.currentData() not in NO_ANALYTICAL_PRESSURE_VERSIONS
         for kind, checkbox in self.model_checkboxes.items():
             supported = supports_residual or kind not in RESIDUAL_MODEL_KINDS
             if not supported and checkbox.isChecked():
@@ -285,6 +298,13 @@ class TrainingPage(QWidget):
     def training_selection_error(self):
         if self.dataset is None:
             return "Kampagnen auswählen und Daten einlesen."
+        if self.dataset.analytical_training is not None:
+            try:
+                coefficients = self.current_coefficients()
+            except (OSError, ValueError) as exc:
+                return str(exc)
+            if coefficients != self.dataset.analytical_training["coefficients"]:
+                return "Analytische Modellparameter geändert. Daten erneut einlesen."
         kinds = self.selected_model_kinds()
         if not kinds:
             return "Mindestens ein Modell auswählen."
@@ -328,16 +348,28 @@ class TrainingPage(QWidget):
         self.busy_changed.emit(False)
         worker.deleteLater()
 
+    def current_coefficients(self):
+        return model_coefficients(self.model_configuration())
+
     def inspect(self):
         paths = self.selected_paths()
         self.dataset = None
         self.report.clear()
         self.status.setText("Lese Kampagnen und berechne Merkmale …")
         mode = self.feature_mode.currentData()
-        version = FILL_VERSION if mode == "paired" else mode
+        version = AXIS_FILL_VERSION if mode == "paired" else mode
         if RESIDUAL_MODEL_KINDS.intersection(self.selected_model_kinds()):
             version = RESIDUAL_VERSION_BY_BASE[version]
-        self.start_worker(lambda _progress: read_campaigns(paths, version), self.show_dataset)
+        try:
+            coefficients = self.current_coefficients()
+        except (OSError, ValueError) as exc:
+            self.status.setText(str(exc))
+            self.update_controls()
+            return
+        self.start_worker(
+            lambda _progress: read_campaigns(paths, version, coefficients=coefficients),
+            self.show_dataset,
+        )
 
     def show_dataset(self, data):
         self.dataset = data
@@ -351,6 +383,10 @@ class TrainingPage(QWidget):
         for part, info in data.by_part.items():
             summary = " · ".join(f"{label}: {info['counts'][label]}" for label in FLIP_CLASSES)
             lines.append(f"{info['name']} ({part[:8]}) · {summary}")
+        if data.analytical_training is not None:
+            lines.extend(
+                ("", "Analytische Merkmale mit aktuellen Modellkoeffizienten neu berechnet.")
+            )
         if data.excluded:
             lines.extend(("", "Nicht verwendet:"))
             lines.extend(f"{count} × {reason}" for reason, count in data.excluded.items())
@@ -370,6 +406,9 @@ class TrainingPage(QWidget):
 
     def train(self):
         if not self.train_button.isEnabled():
+            return
+        if self.training_selection_error():
+            self.update_training_selection()
             return
         dataset, name = self.dataset, self.name.text().strip()
         kinds = self.selected_model_kinds()

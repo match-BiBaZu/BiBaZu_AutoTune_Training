@@ -11,7 +11,7 @@ from bibazu_autotune.ml.artifacts import (
     model_directory,
     read_metadata,
 )
-from bibazu_autotune.ml.features import BASE_VERSION_BY_RESIDUAL, FEATURE_VERSION, FILL_VERSION
+from bibazu_autotune.ml.features import BASE_VERSION_BY_FILL, BASE_VERSION_BY_RESIDUAL
 from bibazu_autotune.ml.model_catalog import read_catalog
 from PyQt6.QtCore import QSignalBlocker, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -80,9 +80,17 @@ def comparison_text(metadata):
             versions[BASE_VERSION_BY_RESIDUAL.get(version, version)] = model
     blocks = []
     for (_, kind), versions in pairs.items():
-        if not {FEATURE_VERSION, FILL_VERSION} <= versions.keys():
+        pair = next(
+            (
+                (base, fill)
+                for fill, base in BASE_VERSION_BY_FILL.items()
+                if {base, fill} <= versions.keys()
+            ),
+            None,
+        )
+        if pair is None:
             continue
-        base, extended = (versions[key] for key in (FEATURE_VERSION, FILL_VERSION))
+        base, extended = (versions[key] for key in pair)
         a, b = base["validation"], extended["validation"]
         lines = [f"Gepaarter Vergleich · {FLIP_MODEL_LABELS[kind]}"]
         comparison = base["comparison"]

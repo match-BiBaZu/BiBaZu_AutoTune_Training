@@ -234,7 +234,7 @@ def test_reset_is_auditable_and_configuration_change_is_detected(angle_trial):
     assert len(read_json(path)["history"]) == 2
 
 
-def test_dialog_requires_confirmation_and_page_shows_effective_outcomes(
+def test_dialog_saves_valid_interval_directly_and_page_shows_effective_outcomes(
     angle_trial, qt_application, monkeypatch
 ):
     store, trial_id, rows, last = angle_trial
@@ -246,15 +246,13 @@ def test_dialog_requires_confirmation_and_page_shows_effective_outcomes(
 
     def choose(dialog):
         save = dialog.buttons.button(QDialogButtonBox.StandardButton.Save)
-        assert not save.isEnabled()
         assert dialog.evaluation is not None
-        dialog.confirmed.setChecked(True)
         assert save.isEnabled()
-        dialog.last.setValue(len(rows))
-        assert not save.isEnabled() and not dialog.confirmed.isChecked()
-        dialog.last.setValue(last + 1)
+        dialog.first.setValue(dialog.last.value())
         assert not save.isEnabled()
-        dialog.confirmed.setChecked(True)
+        dialog.first.setValue(1)
+        dialog.last.setValue(last + 1)
+        assert save.isEnabled()
         save.click()
         return QDialog.DialogCode.Accepted
 
@@ -285,7 +283,11 @@ def test_manual_class_confirmation_searches_angles_and_preserves_explicit_interv
     assert not (directory / "angle_reviews.json").exists()  # Merely loading stays read-only.
     assert page.selected()["angle_review_required"]
     assert not any(b.text() == "Prüfung speichern" for b in page.findChildren(QPushButton))
+    page.slider.setValue(last)
+    frames = page.frames
     page.quick_review(trial_id, "not_flipped")
+    assert page.frames is frames
+    assert page.slider.value() == last
     row = page.selected()
     assert row["angle_values_complete"] and not row["angle_review_required"]
     assert row["outcome_max_rotation_deg"] > 44

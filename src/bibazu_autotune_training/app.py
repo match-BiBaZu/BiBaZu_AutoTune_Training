@@ -513,7 +513,7 @@ class TrainingWindow(QMainWindow):
         self.create_button.clicked.connect(self.create_campaign)
         form.addRow(self.create_button)
         extras = QWidget()
-        self.setup.addTab(extras, "Zusatzfunktionen")
+        self.setup.insertTab(self.setup.indexOf(scroll), extras, "Zusatzfunktionen")
         extras_layout = QVBoxLayout(extras)
         velocity_group = QGroupBox("Winkelgeschwindigkeit")
         velocity_form = QFormLayout(velocity_group)
@@ -606,7 +606,9 @@ class TrainingWindow(QMainWindow):
             lambda: self.review.store.directory if self.review.store else None,
             self.output.text,
             self,
+            model_configuration=self.settings.model_panel.parameter_configuration,
         )
+        self.settings.model_panel.changed.connect(self.training.update_training_selection)
         self.pages.addTab(self.training, "Modelltraining")
         self.validation = ValidationPage(self.output.text, self)
         self.pages.addTab(self.validation, "Modellvalidierung")
@@ -651,11 +653,15 @@ class TrainingWindow(QMainWindow):
         button(navigation, "Zur Durchführung", self.open_run)
         button(navigation, "In Datenprüfung öffnen", self.open_review)
         page.addLayout(navigation)
+        self.repeat_pressure = QLabel("—")
+        self.repeat_pulse_duration = QLabel("—")
         self.repeat_valid = QLabel("—")
         self.repeat_pending = QLabel("—")
         self.repeat_remaining = QLabel("—")
         add_metrics(
             page,
+            ("Druck (SPS)", self.repeat_pressure),
+            ("Impulsdauer", self.repeat_pulse_duration),
             ("Gültige Versuchsplätze", self.repeat_valid),
             ("Offene Wiederholungen", self.repeat_pending),
             ("Noch in dieser Runde", self.repeat_remaining),
@@ -1342,12 +1348,15 @@ class TrainingWindow(QMainWindow):
             self.repeat_remaining.setText(
                 str(value["repeat_remaining"]) if self.repeat_active else "—"
             )
-            self.repeat_combination.setText(
-                f"Kombination {point['index'] + 1} · {self.run_pressure.text()} · "
-                f"{self.run_pulse_duration.text()} · Versuch {self.run_repetition.text()}"
-                if self.repeat_active and has_current_trial
-                else ""
-            )
+            if self.repeat_active and has_current_trial:
+                self.repeat_pressure.setText(f"{point['pressure_mbar']} mbar")
+                self.repeat_pulse_duration.setText(f"{point['pulse_duration_ms']} ms")
+                self.repeat_combination.setText(
+                    f"Kombination {point['index'] + 1} · "
+                    f"Versuch {value['repetition']}/{value['repetitions']}"
+                )
+            else:
+                self.clear_repeat_metrics()
             self.run_campaign_progress.setText(f"{completed}/{total}")
             self.progress.setText(
                 f"Noch {total - completed} reguläre Versuche"
@@ -1358,6 +1367,7 @@ class TrainingWindow(QMainWindow):
         elif name == "campaign":
             self.campaign_path = value
             self.repeat_active = False
+            self.clear_repeat_metrics()
             self.repeat_curve.set_rows([])
             self.repeat_campaign.setText(Path(value).name)
             self.repeat_campaign.setToolTip(value)
@@ -1381,7 +1391,7 @@ class TrainingWindow(QMainWindow):
             self.pending_repeats = 0
             self.repeat_campaign.setText("Keine Kampagne geladen.")
             self.repeat_campaign.setToolTip("")
-            self.repeat_combination.clear()
+            self.clear_repeat_metrics()
             for label in (self.repeat_valid, self.repeat_pending, self.repeat_remaining):
                 label.setText("—")
             self.repeat_curve.set_rows([])
@@ -1414,6 +1424,12 @@ class TrainingWindow(QMainWindow):
                 self.review.select()
                 self.review.path_label.setText("Kampagne gelöscht.")
         elif name == "result":
+            if (
+                self.review.store
+                and self.campaign_path
+                and self.review.store.directory == Path(self.campaign_path)
+            ):
+                self.review.campaign_changed = True
             if value.get("media", {}).get("state") == "failed":
                 self.log_message(
                     "Prüfvideo nicht verfügbar; Messdaten erhalten: "
@@ -1473,6 +1489,11 @@ class TrainingWindow(QMainWindow):
     def clear_run_metrics(self):
         for label in (self.run_pressure, self.run_pulse_duration, self.run_repetition):
             label.setText("—")
+
+    def clear_repeat_metrics(self):
+        self.repeat_pressure.setText("—")
+        self.repeat_pulse_duration.setText("—")
+        self.repeat_combination.clear()
 
     def update_capture_info(self):
         self.capture_info.setText(

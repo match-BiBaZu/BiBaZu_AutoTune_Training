@@ -411,8 +411,8 @@ nicht aus der Flipklasse abgeleitet oder durch Null ersetzt.
 Mit **Winkel aus Messbereich übernehmen …** kann ein vorhandener Versuch gezielt
 ergänzt werden. Der Dialog schlägt einen auswertbaren Abschnitt vor, zeigt ihn
 grün in der vollständigen Winkelkurve und berechnet eine Vorschau. Erstes und
-letztes Bild sind einstellbar. Vor **Speichern** muss bestätigt werden, dass der
-Bereich Ausgangslage, vollständige Flipbewegung und stabile Endlage enthält.
+letztes Bild sind einstellbar. Mit **Speichern** wird der Bereich mit Ausgangslage,
+vollständiger Flipbewegung und stabiler Endlage übernommen.
 Lücken innerhalb des Bereichs werden weiterhin nach Version 2 geprüft; ein
 ungeeigneter Bereich lässt sich nicht übernehmen. Die Flipklasse wird separat
 bestätigt. Ein späterer fehlerhafter Nachlauf kann so außerhalb der bestätigten
@@ -556,7 +556,7 @@ Die Werte stammen aus den gepaarten STL-/STEP-Dateien des Workpiece Catalog in
 `python tools/build_workpiece_catalog.py <Katalogordner>` lässt sich die Tabelle
 in einer Python-Umgebung mit `cadquery-ocp` neu berechnen. Die Trainingsanwendung
 liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
-`physics-v1` sind im nächsten Abschnitt beschrieben.
+`physics-axis-v1` sind im nächsten Abschnitt beschrieben.
 
 ## 5. Flipklassifikatoren trainieren
 
@@ -566,8 +566,8 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    oder die unter **Daten prüfen** geöffnete Kampagne lassen sich ebenfalls hinzufügen.
    Markierte Einträge über **Auswahl entfernen** aus der Trainingsliste nehmen.
    Kampagnen verschiedener Bauteile ergeben einen gemeinsamen Datensatz.
-2. Unter **Merkmalsatz** Physik, Physik mit STL-Füllgraden,
-   **Ohne analytischen Druck · 11 Merkmale** oder **Physik und STL-Füllgrade als Paar
+2. Unter **Merkmalsatz** Physik und Kippachse, Physik, Kippachse und STL-Füllgrade,
+   **Ohne analytischen Druck, mit Kippachse · 14 Merkmale** oder **Physik und STL-Füllgrade als Paar
    trainieren** wählen.
    **Daten einlesen** zeigt die Klassen je Bauteil und die Ausschlussgründe.
    Das Training verwendet bestätigte SPS-Sollwerte und gültige automatische oder
@@ -606,23 +606,34 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    und das gewünschte Raster bewerten.
 
 Alle Klassifikatoren unterstützen die beiden Merkmalsätze mit analytischem Druck.
-Zu den zwölf Eingaben von `physics-v1` gehören die SPS-Sollwerte und der
+Zu den 15 Eingaben von `physics-axis-v1` gehören die SPS-Sollwerte und der
 analytische Überdruck für die jeweilige Impulsdauer.
 Hinzu kommen Masse, Trägheitsmoment an der Kippkante, Hubhöhe, Hebelarm,
 wirksame Düsenfläche, Zielwinkel, Offset,
-Bandgeschwindigkeit und Verzögerung. Der analytische Druck wird aus dem
-archivierten Analysezustand mit der aktuellen gemeinsamen Formel berechnet.
+Bandgeschwindigkeit, Verzögerung und drei binäre Merkmale für die Kippachse
+(`rotation_axis_x`, `rotation_axis_y`, `rotation_axis_z`). So können die Modelle
+achsenspezifische Einflüsse wie unterschiedliche Reibung aus den Versuchen lernen.
+**Daten einlesen** berechnet die analytischen
+Merkmale erneut aus der archivierten STL, Ausgangspose, Montage und den
+aufgezeichneten SPS-Parametern. Die verwendeten Modellkoeffizienten stammen aus
+dem aktuellen Bereich **Modell und Anlage**. Offset und aktive Düsen sind durch
+den aufgezeichneten Versuchsaufbau vorgegeben. Die ursprüngliche Vorhersage im
+Versuchsarchiv bleibt als Dokumentation erhalten.
 
-**Ohne analytischen Druck · 11 Merkmale** (`physics-no-analytical-pressure-v1`)
+Für die Neuberechnung gilt fest die beim Versuch archivierte Materialdichte der
+jeweiligen Kampagne. Die Modellkoeffizienten und verwendeten Materialdichten
+werden mit dem trainierten Modell gespeichert.
+
+**Ohne analytischen Druck, mit Kippachse · 14 Merkmale** (`physics-no-analytical-pressure-axis-v1`)
 lässt den analytischen Überdruck weg. SPS-Solldruck, Impulsdauer sowie Geometrie-
-und Prozessmerkmale bleiben Eingaben. Damit lassen sich auch sonst geeignete
-Kampagnen ohne archivierte Konfiguration für die Druckberechnung verwenden.
+und Prozessmerkmale bleiben Eingaben. Für die geometrische Neuberechnung werden
+die archivierte STL, die Ausgangspose und die physische Düsenkonfiguration benötigt.
 Die Modelle unter **Physics-Informed Features** stehen zur Auswahl. Die Modelle
 unter **Residual Learning** brauchen den SPS-Referenzdruck und sind bei diesem
 Merkmalsatz deaktiviert. AutoTune bewertet das Raster mit einem so trainierten
 Modell ohne analytische Druckberechnung und zeigt in **Analytisch [mbar]** `—` an.
 
-`physics-fill-2x2x2-v1` hängt acht Materialanteile der vollständigen STL in ihrer
+`physics-fill-2x2x2-axis-v1` hängt acht Materialanteile der vollständigen STL in ihrer
 Ausgangspose an. Die eng umschließende Box wird entlang Höhe (H), Querrichtung (Q)
 und Kippkante (L) halbiert. H zeigt von der aktiven Bandfläche weg, L folgt dem
 vorzeichenbehafteten Drehbefehl und Q ergibt sich aus H × L. Jede Zelle enthält

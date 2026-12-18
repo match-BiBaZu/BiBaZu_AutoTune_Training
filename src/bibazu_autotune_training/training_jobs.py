@@ -10,11 +10,11 @@ from uuid import uuid4
 import numpy as np
 from bibazu_autotune.ml.artifacts import FLIP_MODEL_LABELS, RESIDUAL_MODEL_KINDS
 from bibazu_autotune.ml.features import (
+    BASE_VERSION_BY_FILL,
     BASE_VERSION_BY_RESIDUAL,
     FEATURE_VERSION,
-    FEATURES,
-    FILL_VERSION,
-    RESIDUAL_VERSION,
+    RESIDUAL_VERSION_BY_BASE,
+    feature_list,
 )
 
 from .physics_informed_features.training import train_and_save
@@ -90,16 +90,15 @@ def _comparison_data(dataset):
 
 def run_paired_training(dataset, names, directory, progress):
     version = dataset.feature_version
-    if BASE_VERSION_BY_RESIDUAL.get(version, version) != FILL_VERSION or len(
-        dataset.trial_ids
-    ) != len(dataset.labels):
+    fill_version = BASE_VERSION_BY_RESIDUAL.get(version, version)
+    if fill_version not in BASE_VERSION_BY_FILL or len(dataset.trial_ids) != len(dataset.labels):
         raise ValueError("Für den Vergleich werden Füllgrade und Versuchs-IDs benötigt.")
     # Project the filtered rows and preserve their trial identities and SPS references.
-    baseline_features = dataset.features[:, : len(FEATURES)]
-    baseline_version = FEATURE_VERSION
+    baseline_version = BASE_VERSION_BY_FILL[fill_version]
+    baseline_features = dataset.features[:, : len(feature_list(baseline_version))]
     if version in BASE_VERSION_BY_RESIDUAL:
         baseline_features = np.column_stack((baseline_features, dataset.features[:, -1]))
-        baseline_version = RESIDUAL_VERSION
+        baseline_version = RESIDUAL_VERSION_BY_BASE[baseline_version]
     baseline = replace(dataset, features=baseline_features, feature_version=baseline_version)
     comparison = _comparison_data(dataset)
     results = []

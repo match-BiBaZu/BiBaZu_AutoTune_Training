@@ -2,24 +2,33 @@
 
 import copy
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 import yaml
+from bibazu_autotune.analytical_model import ModelConfiguration
 from bibazu_autotune.ml.artifacts import FLIP_CLASSES
 from bibazu_autotune.ml.features import (
+    AXIS_FEATURE_VERSION,
+    AXIS_VERSIONS,
+    BASE_VERSION_BY_FILL,
     BASE_VERSION_BY_RESIDUAL,
-    FEATURE_VERSION,
-    FILL_VERSION,
-    NO_ANALYTICAL_PRESSURE_VERSION,
+    FIXED_SETUP_METHOD,
+    NO_ANALYTICAL_PRESSURE_VERSIONS,
     context_from_snapshot,
     feature_list,
+    with_model_coefficients,
 )
 
 from ..runner import parameters_match
 from ..storage import CampaignStore
-from .archived_geometry import campaign_fills, campaign_offset_setup
+from .archived_geometry import (
+    campaign_fills,
+    campaign_offset_setup,
+    campaign_rotation_axis,
+    campaign_setup,
+)
 
 
 @dataclass(frozen=True)
@@ -30,11 +39,13 @@ class TrainingData:
     campaigns: tuple[str, ...]
     excluded: dict
     by_part: dict
-    feature_version: str = FEATURE_VERSION
+    feature_version: str = AXIS_FEATURE_VERSION
     trial_ids: tuple[tuple[str, str], ...] = ()
     geometry_exclusions: tuple[tuple[str, str, str], ...] = ()
     scaling_defaults: tuple[tuple[str, tuple[str, ...]], ...] = ()
     offset_training_setups: tuple[dict, ...] = ()
+    analytical_training: dict | None = None
+    density_records: tuple[dict, ...] = ()
 
     @property
     def counts(self):
@@ -70,14 +81,22 @@ def trial_label(record, annotation):
     return None, "Keine gültige Flipklasse"
 
 
-def read_campaigns(paths, feature_version=FEATURE_VERSION):
+def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=None):
+    """Rebuild the dataset using supplied model coefficients, or read legacy snapshot features."""
+    recompute = coefficients is not None
+    if recompute:
+        coefficients = dict(coefficients)
+        with_model_coefficients(ModelConfiguration(), coefficients)
     width = len(feature_list(feature_version))
-    with_pressure = feature_version != NO_ANALYTICAL_PRESSURE_VERSION
+    with_pressure = feature_version not in NO_ANALYTICAL_PRESSURE_VERSIONS
+    with_axis = feature_version in AXIS_VERSIONS
     residual = feature_version in BASE_VERSION_BY_RESIDUAL
-    with_fills = BASE_VERSION_BY_RESIDUAL.get(feature_version, feature_version) == FILL_VERSION
+    base_version = BASE_VERSION_BY_RESIDUAL.get(feature_version, feature_version)
+    with_fills = base_version in BASE_VERSION_BY_FILL
     rows, labels, groups = [], [], []
     trial_ids, geometry_exclusions, scaling_defaults = [], [], []
     offset_training_setups = []
+    density_records = []
     seen, used = set(), []
     exclusions = Counter()
     by_part = {}
@@ -110,7 +129,7 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
                 part = hashes.pop()
         if not isinstance(part, str) or not part:
             exclusions["STL-Kennung fehlt"] += len(trials)
-            if with_fills:
+            if recompute or with_fills:
                 geometry_exclusions.extend(
                     (store.campaign_id, record["trial_id"], "STL-Kennung fehlt")
                     for record in trials
@@ -119,6 +138,9 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
         part_name = (store.plan.context or {}).get("part_name") or part[:12]
         used_before = len(rows)
         references = {}
+        contexts = {}
+        setup = None
+        setup_error = None
         fills, geometry_error = None, None
         for record in trials:
             label, reason = trial_label(record, store.annotation(record["trial_id"]))
@@ -138,30 +160,76 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
             try:
                 array = requested["arrays"][array_index - 1]
                 duration = array["pulse_duration_ms"]
-                # A campaign fixes the hardware setup and varies pressure and duration only.
-                if duration not in references:
-                    context = context_from_snapshot(
+                setup_key = (
+                    array["offset_mm"],
+                    tuple(array["nozzles_enabled"]),
+                    array["delay_ms"],
+                    requested["conveyor_speed_mm_per_sec"],
+                )
+                if recompute:
+                    if setup is None and setup_error is None:
+                        try:
+                            setup = campaign_setup(store, coefficients)
+                        except (
+                            OSError,
+                            ValueError,
+                            TypeError,
+                            KeyError,
+                            IndexError,
+                            AttributeError,
+                            OverflowError,
+                            yaml.YAMLError,
+                        ) as exc:
+                            setup_error = str(exc)
+                    if setup_error is not None:
+                        raise ValueError(setup_error)
+                    if setup_key not in contexts:
+                        contexts[setup_key] = setup.feature_context(requested)
+                elif setup_key not in contexts:
+                    contexts[setup_key] = context_from_snapshot(
                         snapshot,
                         requested,
                         array_index,
                         target_angle_deg=store.plan.classification.target_angle_deg,
                         feature_version=feature_version,
                     )
+                context = contexts[setup_key]
+                if with_axis and context.rotation_axis is None and not recompute:
+                    context = replace(context, rotation_axis=campaign_rotation_axis(store))
+                    contexts[setup_key] = context
+                key = setup_key, duration
+                if key not in references:
                     analytical = context.analytical_gauge(duration) if with_pressure else None
                     reference = (context.reference_sps_mbar(analytical),) if residual else ()
-                    references[duration] = context, analytical, reference
-                context, analytical, reference = references[duration]
+                    references[key] = analytical, reference
+                analytical, reference = references[key]
                 if with_pressure:
                     row = context.row(array["pressure_mbar"], duration, analytical)
                 else:
                     row = context.row_without_analytical_pressure(array["pressure_mbar"], duration)
-            except (ValueError, TypeError, OverflowError, KeyError, IndexError) as exc:
-                exclusions[f"Merkmale unvollständig: {exc}"] += 1
+                if with_axis:
+                    row += context.axis_values()
+            except (
+                ValueError,
+                TypeError,
+                OverflowError,
+                KeyError,
+                IndexError,
+                AttributeError,
+            ) as exc:
+                reason = f"Merkmale unvollständig: {exc}"
+                exclusions[reason] += 1
+                if recompute:
+                    geometry_exclusions.append((store.campaign_id, record["trial_id"], reason))
                 continue
             if with_fills:
                 if fills is None and geometry_error is None:
                     try:
-                        fills = campaign_fills(store, context.configuration)
+                        fills = (
+                            context.fill_values()
+                            if recompute
+                            else campaign_fills(store, context.configuration)
+                        )
                     except (
                         OSError,
                         ValueError,
@@ -185,13 +253,23 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
             by_part.setdefault(part, {"name": part_name, "counts": Counter()})["counts"][label] += 1
         if len(rows) > used_before:
             used.append(store.campaign_id)
+            if recompute:
+                density = setup.analysis.material.density_kg_m3
+                density_records.append(
+                    {
+                        "campaign_id": store.campaign_id,
+                        "campaign_name": store.directory.name,
+                        "archived_kg_m3": density,
+                        "used_kg_m3": density,
+                    }
+                )
             try:
                 offset_setup = campaign_offset_setup(store, part)
             except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
                 offset_setup = None  # Older archives can lack the evidence for an offset notice.
             if offset_setup is not None and offset_setup not in offset_training_setups:
                 offset_training_setups.append(offset_setup)
-            if residual:
+            if residual and not recompute:
                 missing = tuple(
                     key.removeprefix("pressure_scale_")
                     for key in ("pressure_scale_a", "pressure_scale_b_pa")
@@ -211,4 +289,11 @@ def read_campaigns(paths, feature_version=FEATURE_VERSION):
         tuple(geometry_exclusions),
         tuple(scaling_defaults),
         tuple(offset_training_setups),
+        {
+            "method": FIXED_SETUP_METHOD,
+            "coefficients": coefficients,
+        }
+        if recompute
+        else None,
+        tuple(density_records),
     )

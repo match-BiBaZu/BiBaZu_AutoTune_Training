@@ -32,7 +32,7 @@ class DatasetReader:
             item if isinstance(item, CampaignStore) else CampaignStore(item) for item in campaigns
         ]
 
-    def rows(self, *, include_excluded=False, include_shape_features=False):
+    def rows(self, *, include_excluded=False, include_shape_features=False, trial_id=None):
         for store in self.stores:
             plan = store.plan
             snapshot = plan.snapshot
@@ -63,7 +63,8 @@ class DatasetReader:
                 include_shape_features is None and plan.measure_shape_features
             ):
                 features.update(flatten_scalars(campaign_shape_features(store), "feature_shape"))
-            for record in store.trials():
+            records = store.trials() if trial_id is None else (store.trial(trial_id),)
+            for record in records:
                 annotation = store.annotation(record["trial_id"])
                 evaluation = record.get("evaluation", {})
                 angle_review = store.angle_review(record["trial_id"])

@@ -19,7 +19,9 @@ from bibazu_autotune.ml.artifacts import (
     read_metadata,
 )
 from bibazu_autotune.ml.features import (
+    ANALYTICAL_TRAINING,
     BASE_VERSION_BY_RESIDUAL,
+    FIXED_SETUP_METHOD,
     feature_list,
     target_angle_column,
 )
@@ -164,7 +166,15 @@ def evaluate_external_model(path, campaigns, progress=lambda _message: None):
     known_campaigns = set(model.metadata.get("campaign_ids", ()))
     if not known_parts:
         raise ValueError("Im Modell fehlen die STL-Hashes der Trainingsbauteile.")
-    data = read_campaigns(campaigns, model.feature_version)
+    analytical = model.metadata.get(ANALYTICAL_TRAINING)
+    if analytical is None:
+        data = read_campaigns(campaigns, model.feature_version)
+    else:
+        if analytical.get("method") != FIXED_SETUP_METHOD:
+            raise ValueError("Unbekannte analytische Berechnungsgrundlage des ML-Modells.")
+        data = read_campaigns(
+            campaigns, model.feature_version, coefficients=analytical["coefficients"]
+        )
     keep = np.asarray(
         [
             part not in known_parts and campaign not in known_campaigns
@@ -200,4 +210,11 @@ def evaluate_external_model(path, campaigns, progress=lambda _message: None):
         excluded=dict(excluded),
         unmodelled_class_counts={label: int((labels == label).sum()) for label in sorted(missing)},
     )
+    if data.analytical_training is not None:
+        report[ANALYTICAL_TRAINING] = data.analytical_training
+        report["material_densities"] = [
+            record
+            for record in data.density_records
+            if record["campaign_id"] in report["campaign_ids"]
+        ]
     return _save_report(path, "external_validation", report)

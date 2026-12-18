@@ -159,6 +159,14 @@ def train_and_save(
             **({"scaling_defaults": dataset.scaling_defaults} if residual else {}),
             **({"comparison": comparison} if comparison is not None else {}),
             **(
+                {
+                    "analytical_training": dataset.analytical_training,
+                    "training_material_densities": dataset.density_records,
+                }
+                if dataset.analytical_training is not None
+                else {}
+            ),
+            **(
                 {"geometry_exclusions": dataset.geometry_exclusions}
                 if dataset.geometry_exclusions
                 else {}

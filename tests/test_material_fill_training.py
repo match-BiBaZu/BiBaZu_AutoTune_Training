@@ -1,6 +1,7 @@
 import hashlib
 import json
 from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import asdict, replace
 from itertools import product
 from types import SimpleNamespace
@@ -8,7 +9,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import trimesh
-from bibazu_autotune.analytical_model import ModelConfiguration, Turn
+from bibazu_autotune.analytical_model import AnalyticalModel, ModelConfiguration, Turn
+from bibazu_autotune.candidate_transfer import candidate_setup_offset
 from bibazu_autotune.geometry import analyze_stl
 from bibazu_autotune.ml import material_fill
 from bibazu_autotune.ml.artifacts import (
@@ -21,10 +23,11 @@ from bibazu_autotune.ml.artifacts import (
     load_model,
 )
 from bibazu_autotune.ml.features import (
-    FEATURE_VERSION,
+    AXIS_FEATURE_VERSION,
+    AXIS_FILL_VERSION,
+    AXIS_RESIDUAL_FILL_VERSION,
+    AXIS_RESIDUAL_VERSION,
     FILL_VERSION,
-    RESIDUAL_FILL_VERSION,
-    RESIDUAL_VERSION,
     context_for_candidate,
 )
 from bibazu_autotune.ml.recommendation import RecommendationDialog
@@ -39,12 +42,12 @@ from bibazu_autotune_training.physics_informed_features.dataset import read_camp
 from bibazu_autotune_training.storage import CampaignStore
 
 
-def campaign(root, template, name, size=1, corner=False, angle=180):
+def campaign(root, template, name, size=1, corner=False, angle=180, physical=False):
     root.mkdir(exist_ok=True)
     centers = [p for p in product(range(4), repeat=3) if not corner or p != (3, 0, 3)]
     mesh = trimesh.voxel.ops.multibox(centers, remove_internal_faces=True)
     path = root / f"{name}.stl"
-    mesh.apply_scale(size)
+    mesh.apply_scale(size * (10 if physical else 1))
     mesh.export(path)
     analysis = analyze_stl(path, density=1200)
     source = (0, 0, 0, 1)
@@ -65,9 +68,27 @@ def campaign(root, template, name, size=1, corner=False, angle=180):
         lever_arm_m=0.01, area_eff_m2=1e-5, offset_m=array["offset_mm"] / 1000, active_nozzles=[4]
     )
     recorded = dict(turn=asdict(turn), mount=asdict(mount), mechanics=mechanics, impact=impact)
+    parameters = deepcopy(template.parameters)
+    if physical:
+        candidate = next(
+            candidate
+            for candidate in AnalyticalModel().evaluate(
+                analysis, pose, parameters, config, setup_only=True
+            )
+            if candidate.status == "ready"
+        )
+        mount = candidate.mount
+        for item in parameters["arrays"]:
+            item["enabled"] = item["index"] == mount.array_index
+        array = parameters["arrays"][mount.array_index - 1]
+        array["offset_mm"] = candidate_setup_offset(candidate)
+        array["nozzles_enabled"] = [i in candidate.impact.active_nozzles for i in range(1, 7)]
+        recorded = asdict(candidate)
     plan = replace(
         template,
         context=pose,
+        parameters=parameters,
+        array_index=mount.array_index,
         pressure=SweepRange(1000, 3000, 1000),
         pulse=SweepRange(50, 60, 10),
         snapshot=dict(
@@ -81,14 +102,18 @@ def campaign(root, template, name, size=1, corner=False, angle=180):
     store = CampaignStore.create(root, plan, assets={"mesh": path})
     for i, point in enumerate(plan.points()):
         save_example(store, point, FLIP_CLASSES[i % len(FLIP_CLASSES)])
-    live = SimpleNamespace(
-        turn=turn,
-        mount=mount,
-        status="ready",
-        pressure=True,
-        mechanics=SimpleNamespace(**mechanics),
-        impact=SimpleNamespace(**impact),
-        pulse_ms=array["pulse_duration_ms"],
+    live = (
+        candidate
+        if physical
+        else SimpleNamespace(
+            turn=turn,
+            mount=mount,
+            status="ready",
+            pressure=True,
+            mechanics=SimpleNamespace(**mechanics),
+            impact=SimpleNamespace(**impact),
+            pulse_ms=array["pulse_duration_ms"],
+        )
     )
     context = context_for_candidate(
         analysis, live, config, plan.parameters, source_quaternion=source
@@ -199,8 +224,8 @@ def test_reconstruct_archived_sources(tmp_path, plan_assets, evidence):
 def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, model_kind):
     window, wait, errors = training_window
     plan, _ = plan_assets
-    boxes = [campaign(tmp_path, plan, f"Box{i}", size=i + 1)[0] for i in range(3)]
-    missing, _ = campaign(tmp_path, plan, "OhnePose", corner=True)
+    boxes = [campaign(tmp_path, plan, f"Box{i}", size=i + 1, physical=True)[0] for i in range(3)]
+    missing, _ = campaign(tmp_path, plan, "OhnePose", corner=True, physical=True)
     change_plan(missing, lambda p: p.update(context={}))
     paths = [store.directory for store in [*boxes, missing]]
     base = read_campaigns(paths)
@@ -222,7 +247,7 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
     assert "18 gemeinsame Versuche" in window.validation.report.toPlainText()
     assert "Brier flipped" in window.validation.report.toPlainText()
 
-    target, live = campaign(tmp_path, plan, "Ecke", corner=True)
+    target, live = campaign(tmp_path, plan, "Ecke", corner=True, physical=True)
     archived = read_campaigns([target.directory], FILL_VERSION)
     np.testing.assert_array_equal(archived.features[:, 12:], np.tile(live.fill_values(), (6, 1)))
     dialog = RecommendationDialog(live, target.plan.snapshot["mesh_sha256"], "Ecke", window)
@@ -230,9 +255,9 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
     validations = []
     try:
         versions = (
-            {RESIDUAL_VERSION, RESIDUAL_FILL_VERSION}
+            {AXIS_RESIDUAL_VERSION, AXIS_RESIDUAL_FILL_VERSION}
             if model_kind in RESIDUAL_MODEL_KINDS
-            else {FEATURE_VERSION, FILL_VERSION}
+            else {AXIS_FEATURE_VERSION, AXIS_FILL_VERSION}
         )
         assert {entry.feature_version for entry in dialog.catalog} == versions
         for entry in dialog.catalog:
@@ -248,8 +273,8 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
             assert dialog.grid.rowCount() == 459
             for point in dialog.grid.rows:
                 assert sum(point.probabilities.values()) == pytest.approx(1)
-                with_fill = entry.feature_version in (FILL_VERSION, RESIDUAL_FILL_VERSION)
-                expected = ("fill_h1_q0_l1",) if with_fill else ()
+                with_fill = entry.feature_version in (AXIS_FILL_VERSION, AXIS_RESIDUAL_FILL_VERSION)
+                expected = ("fill_h0_q0_l1",) if with_fill else ()
                 assert tuple(n for n in point.outside_features if n.startswith("fill_")) == expected
     finally:
         dialog.close()

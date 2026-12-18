@@ -122,9 +122,10 @@ class CampaignStore:
     def storage_bytes(self):
         return sum(path.stat().st_size for path in self.directory.rglob("*") if path.is_file())
 
-    def reviewed_videos(self):
+    def reviewed_videos(self, *, trial_id=None):
         result = []
-        for record in self.trials():
+        records = self.trials() if trial_id is None else (self.trial(trial_id),)
+        for record in records:
             if self.annotation(record["trial_id"]) is None:
                 continue
             directory = self.trial_directory(record["trial_id"])
