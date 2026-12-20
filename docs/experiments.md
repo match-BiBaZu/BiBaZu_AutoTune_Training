@@ -586,7 +586,7 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    oder `overflipped`) im gesamten ausgewählten Datensatz. Pro Bauteil kann die
    Klassenverteilung unterschiedlich sein. Bei zwei vorhandenen Klassen weist AutoTune
    die unbeobachtete Klasse als fehlende Schätzung aus. Für beide Gaußprozess-Modelle sind
-   höchstens 5.000 verwendbare Versuche pro Lauf möglich. Größere Datensätze erhöhen
+   höchstens 10.000 verwendbare Versuche pro Lauf möglich. Größere Datensätze erhöhen
    die Trainingsdauer und den Speicherbedarf der Gaußprozess-Modelle.
    Nach Änderungen in der Datenprüfung die Daten erneut einlesen.
    Modelle unter **Residual Learning** vor dem Einlesen auswählen. Das Training
@@ -596,7 +596,7 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    Am Referenzdruck liefert der Physik-Prior 50 % `not_flipped`,
    49 % `flipped` und 1 % `overflipped`. Die gelabelten Einzelversuche korrigieren
    diese Ausgangswerte für die vollständige Zieldrehung. Für den
-   **Residual-Gaußprozess (OvR)** beträgt das Trainingslimit 5.000 Versuche.
+   **Residual-Gaußprozess (OvR)** beträgt das Trainingslimit 10.000 Versuche.
    Das **Residual-MLP (2 Schichten)** verwendet denselben Physik-Prior und lernt
    mit 32 und 16 Neuronen Korrekturen pro Klasse. Dazu addiert es die gelernten
    Korrekturen zu den mit 0,5 gewichteten logarithmierten Prior-Wahrscheinlichkeiten.

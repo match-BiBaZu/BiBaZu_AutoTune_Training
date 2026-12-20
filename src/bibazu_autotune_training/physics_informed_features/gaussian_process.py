@@ -1,6 +1,6 @@
 """Gaussian-process classifiers for physics-informed features."""
 
-MAX_GP_TRIALS = 5_000
+MAX_GP_TRIALS = 10_000
 
 
 def _gp_kernel():
