@@ -1,13 +1,13 @@
 # Experimentelle Datenerfassung und Trainingsdaten
 
-`Start.cmd` oder `Start-Training.cmd` startet die separate PyQt6-GUI in
+`Start.cmd` startet die separate PyQt6-GUI in
 `BiBaZu_AutoTune_Training`. Die normale AutoTune-Anwendung wird weiterhin aus
 `BiBaZu_AutoTune/Start.cmd` gestartet. Gemeinsame Modell-, Geometrie- und
 SPS-Komponenten werden als installierte Abhängigkeit aus AutoTune verwendet.
 
 ```powershell
-./Start-Training.cmd
-./Start-Training.cmd --demo
+./Start.cmd
+./Start.cmd --demo
 # Alternativ nach erneutem Setup / Installation:
 uv run bibazu-autotune-training
 ```

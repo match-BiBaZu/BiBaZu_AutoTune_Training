@@ -23,11 +23,10 @@ In `BiBaZu_AutoTune_Training`:
 ```powershell
 ./Setup.ps1
 ./Start.cmd
-# Simulation ohne SPS und Kamera:
+# Simulation ohne SPS, ADS-DLL und Kamera
 ./Start.cmd --demo
 ```
 
-`Start-Training.cmd` ist ein alternativer Name für denselben Start.
 `Setup.ps1` erstellt die eigene `.venv` und installiert AutoTune als lokale
 editierbare Abhängigkeit. Modelländerungen aus dem benachbarten AutoTune-Repo
 werden damit direkt verwendet. Die Kopplung steht ausdrücklich in

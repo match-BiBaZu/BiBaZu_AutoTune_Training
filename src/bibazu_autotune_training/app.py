@@ -20,6 +20,7 @@ from bibazu_autotune.app import ParameterEditor
 from bibazu_autotune.candidate_transfer import candidate_parameters
 from bibazu_autotune.clients import PressureClient, VisionClient
 from bibazu_autotune.model_results import CalculationResultsWidget
+from bibazu_autotune.plc_config import add_plc_arguments
 from bibazu_autotune.pose_dialog import PartPoseDialog
 from bibazu_autotune.pose_preview import render_mesh_preview
 from bibazu_autotune.preparation import AutotuneSettingsPage, GeometryWorker
@@ -1654,8 +1655,6 @@ def git_metadata(root):
 
 
 def main():
-    from bibazu_autotune.pressure_service import add_plc_arguments, start_bundled
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pressure-url", help="Externe AutoTune-SPS-API")
     parser.add_argument("--vision-url", default="http://127.0.0.1:8766")
@@ -1673,6 +1672,8 @@ def main():
                 "OpenCV für Prüfvideos fehlt. Bitte Setup.ps1 erneut ausführen."
             ) from exc
         if not args.demo and args.pressure_url is None:
+            from bibazu_autotune.pressure_service import start_bundled
+
             service, server = start_bundled(args)
             args.pressure_url = f"http://127.0.0.1:{server.port}"
         window = TrainingWindow(args.pressure_url, args.vision_url, args.output_dir, demo=args.demo)

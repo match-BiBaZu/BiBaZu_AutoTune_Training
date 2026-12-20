@@ -4,12 +4,13 @@ import subprocess
 import sys
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from bibazu_autotune import app as autotune_app
-from bibazu_autotune import pressure_service
 from bibazu_autotune.analytical_model import AnalyticalPressureModel
 from bibazu_autotune.clients import PressureClient, VisionClient
+from bibazu_autotune.plc_config import PlcConfig
 
 from bibazu_autotune_training import app, paths
 
@@ -38,10 +39,19 @@ def test_model_editor_and_clients_are_shared_with_autotune():
 
 
 @pytest.mark.parametrize(
-    "arguments,bundled",
-    [([], True), (["--demo"], False), (["--pressure-url", "http://127.0.0.1:5555"], False)],
+    "arguments,plc_config",
+    [
+        ([], PlcConfig()),
+        (
+            ["--plc-ip", "127.0.0.2", "--ams-net-id", "1.2.3.4.5.6", "--ads-port", "852"],
+            PlcConfig("127.0.0.2", "1.2.3.4.5.6", 852),
+        ),
+        (["--demo"], None),
+        (["--pressure-url", "http://127.0.0.1:5555"], None),
+    ],
 )
-def test_startup_retains_bundled_service_and_explicit_modes(monkeypatch, arguments, bundled):
+def test_startup_retains_bundled_service_and_explicit_modes(monkeypatch, arguments, plc_config):
+    bundled = plc_config is not None
     calls = []
 
     class FakeApplication:
@@ -69,10 +79,12 @@ def test_startup_retains_bundled_service_and_explicit_modes(monkeypatch, argumen
             calls.append("server stopped")
 
     def start(args):
+        assert PlcConfig(args.plc_ip, args.ams_net_id, args.ads_port) == plc_config
         calls.append("bundled service")
         return FakeService(), FakeServer()
 
-    monkeypatch.setattr(pressure_service, "start_bundled", start)
+    pressure_service = SimpleNamespace(start_bundled=start) if bundled else None
+    monkeypatch.setitem(sys.modules, "bibazu_autotune.pressure_service", pressure_service)
     monkeypatch.setattr(app, "QApplication", FakeApplication)
     monkeypatch.setattr(app, "TrainingWindow", FakeWindow)
     monkeypatch.setattr(sys, "argv", ["training", *arguments])
