@@ -1,7 +1,14 @@
 """Random-forest classifier for physics-informed features."""
 
 
-def create_random_forest():
+def create_random_forest(*, use_reference_transform=True):
+    from bibazu_autotune.ml.forest_features import PressureReferenceFeatures
     from sklearn.ensemble import RandomForestClassifier
+    from sklearn.pipeline import make_pipeline
 
-    return RandomForestClassifier(n_estimators=100, min_samples_leaf=2, random_state=0, n_jobs=1)
+    forest = RandomForestClassifier(
+        n_estimators=300, min_samples_leaf=5, max_features=0.5, random_state=0, n_jobs=1
+    )
+    if use_reference_transform:
+        return make_pipeline(PressureReferenceFeatures(), forest)
+    return forest

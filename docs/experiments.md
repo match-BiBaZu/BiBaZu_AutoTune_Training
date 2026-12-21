@@ -556,7 +556,7 @@ Die Werte stammen aus den gepaarten STL-/STEP-Dateien des Workpiece Catalog in
 `python tools/build_workpiece_catalog.py <Katalogordner>` lässt sich die Tabelle
 in einer Python-Umgebung mit `cadquery-ocp` neu berechnen. Die Trainingsanwendung
 liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
-`physics-axis-v1` sind im nächsten Abschnitt beschrieben.
+`physics-axis-v3` sind im nächsten Abschnitt beschrieben.
 
 ## 5. Flipklassifikatoren trainieren
 
@@ -566,18 +566,19 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    oder die unter **Daten prüfen** geöffnete Kampagne lassen sich ebenfalls hinzufügen.
    Markierte Einträge über **Auswahl entfernen** aus der Trainingsliste nehmen.
    Kampagnen verschiedener Bauteile ergeben einen gemeinsamen Datensatz.
-2. Unter **Merkmalsatz** Physik und Kippachse, Physik, Kippachse und STL-Füllgrade,
-   **Ohne analytischen Druck, mit Kippachse · 14 Merkmale** oder **Physik und STL-Füllgrade als Paar
-   trainieren** wählen.
+2. Unter **Merkmalsatz** Physik, Kippachse und Abmessungen, Physik, Kippachse,
+   Abmessungen und STL-Füllgrade, **Ohne analytischen Druck, mit Abmessungen · 18 Merkmale**
+   oder **Physik und STL-Füllgrade als Paar trainieren** wählen.
    **Daten einlesen** zeigt die Klassen je Bauteil und die Ausschlussgründe.
    Das Training verwendet bestätigte SPS-Sollwerte und gültige automatische oder
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
    Maximaldrehung verwendbar. Simulierte Versuche werden ausgespart.
-3. Unter **Physics-Informed Features** Gaußprozess, ordinalen Gaußprozess, Random Forest
+3. Unter **Physics-Informed Features** Gaußprozess, Random Forest
    oder eines der neuronalen Netzwerke auswählen. **MLP, 2 Schichten** hat 32 und 16 Neuronen.
    **MLP, 4 Schichten** hat 32, 16, 8 und 4 Neuronen in den versteckten Schichten.
+   Beide normalen MLPs verwenden die L2-Regularisierung `alpha=300`.
    **Ordinales MLP** lernt mit 16 Neuronen einen gemeinsamen Wert und nutzt gelernte
-   Schwellen, um die Wahrscheinlichkeiten der geordneten Klassen `not_flipped`,
+   Schwellen sowie `alpha=0.03`, um die Wahrscheinlichkeiten der geordneten Klassen `not_flipped`,
    `flipped` und `overflipped` zu bestimmen. Einen Modellnamen eingeben und
    **Trainieren und speichern** starten. Pro Modell und Merkmalsatz läuft ein Fit
    auf allen verwendbaren Versuchen. Mehrere ausgewählte Modelle können parallel
@@ -585,34 +586,47 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    Erforderlich sind `flipped` und mindestens eine Gegenklasse (`not_flipped`
    oder `overflipped`) im gesamten ausgewählten Datensatz. Pro Bauteil kann die
    Klassenverteilung unterschiedlich sein. Bei zwei vorhandenen Klassen weist AutoTune
-   die unbeobachtete Klasse als fehlende Schätzung aus. Für beide Gaußprozess-Modelle sind
+   die unbeobachtete Klasse als fehlende Schätzung aus. Für den Gaußprozess sind
    höchstens 10.000 verwendbare Versuche pro Lauf möglich. Größere Datensätze erhöhen
    die Trainingsdauer und den Speicherbedarf der Gaußprozess-Modelle.
    Nach Änderungen in der Datenprüfung die Daten erneut einlesen.
-   Modelle unter **Residual Learning** vor dem Einlesen auswählen. Das Training
-   ergänzt den SPS-Referenzdruck der ersten Kippkante, berechnet mit den
+   Modelle unter **Residual Learning** vor dem Einlesen auswählen. Die gemeinsamen
+   Merkmalsätze mit analytischem Druck verwenden für alle Modelle zwei zusätzliche Eingaben:
+   die Differenz und das Verhältnis zwischen SPS-Druck und SPS-Referenzdruck der ersten Kippkante.
+   Für Residual Learning wird außerdem der SPS-Referenzdruck selbst mit eingelesen, berechnet mit den
    Druckskalierungskoeffizienten der Kampagne. Bei älteren Archiven nennt der
    Bericht verwendete Standardwerte.
+   Der Random Forest verwendet 300 Bäume, mindestens fünf Versuche pro Blatt und
+   die Hälfte der Merkmale je Baumaufteilung.
    Am Referenzdruck liefert der Physik-Prior 50 % `not_flipped`,
    49 % `flipped` und 1 % `overflipped`. Die gelabelten Einzelversuche korrigieren
    diese Ausgangswerte für die vollständige Zieldrehung. Für den
    **Residual-Gaußprozess (OvR)** beträgt das Trainingslimit 10.000 Versuche.
    Das **Residual-MLP (2 Schichten)** verwendet denselben Physik-Prior und lernt
-   mit 32 und 16 Neuronen Korrekturen pro Klasse. Dazu addiert es die gelernten
+   mit 32 und 16 Neuronen und `alpha=0.03` Korrekturen pro Klasse. Dazu addiert es die gelernten
    Korrekturen zu den mit 0,5 gewichteten logarithmierten Prior-Wahrscheinlichkeiten.
    Softmax ergibt daraus die endgültigen Klassenwahrscheinlichkeiten.
+   Der **Residual Random Forest** verwendet 300 Regressionsbäume mit mindestens fünf
+   Versuchen pro Blatt und lernt die Abweichungen der beobachteten Klassen von den drei
+   Prior-Wahrscheinlichkeiten. Auch er nutzt die relative Druckinformation. Die korrigierten
+   Wahrscheinlichkeiten werden auf nichtnegative Werte mit Summe eins projiziert.
+   Gespeicherte ordinale Gaußprozesse können weiterhin ausgewertet werden.
 4. In AutoTune das Werkstück und seine Posen wählen und direkt **ML-Empfehlung …**
    öffnen. Im Dialog Aufbau und Bandgeschwindigkeit wählen, das Modell auswählen
    und das gewünschte Raster bewerten.
 
 Alle Klassifikatoren unterstützen die beiden Merkmalsätze mit analytischem Druck.
-Zu den 15 Eingaben von `physics-axis-v1` gehören die SPS-Sollwerte und der
-analytische Überdruck für die jeweilige Impulsdauer.
+Zu den 21 Eingaben von `physics-axis-v3` gehören die SPS-Sollwerte, der
+analytische Überdruck für die jeweilige Impulsdauer sowie Druckdifferenz und Druckverhältnis.
 Hinzu kommen Masse, Trägheitsmoment an der Kippkante, Hubhöhe, Hebelarm,
 wirksame Düsenfläche, Zielwinkel, Offset,
 Bandgeschwindigkeit, Verzögerung und drei binäre Merkmale für die Kippachse
 (`rotation_axis_x`, `rotation_axis_y`, `rotation_axis_z`). So können die Modelle
 achsenspezifische Einflüsse wie unterschiedliche Reibung aus den Versuchen lernen.
+Länge, Breite und Höhe entsprechen den Ausdehnungen der STL entlang der Anlagenachsen
+X, Y und Z in der Ausgangspose. Die Länge der ersten Kippkante stammt aus der
+analytischen Kontaktgeometrie. Ein punktförmiger Kontakt erhält den Wert 0 mm.
+Alle vier Abmessungen werden in Millimetern berechnet.
 **Daten einlesen** berechnet die analytischen
 Merkmale erneut aus der archivierten STL, Ausgangspose, Montage und den
 aufgezeichneten SPS-Parametern. Die verwendeten Modellkoeffizienten stammen aus
@@ -624,8 +638,8 @@ Für die Neuberechnung gilt fest die beim Versuch archivierte Materialdichte der
 jeweiligen Kampagne. Die Modellkoeffizienten und verwendeten Materialdichten
 werden mit dem trainierten Modell gespeichert.
 
-**Ohne analytischen Druck, mit Kippachse · 14 Merkmale** (`physics-no-analytical-pressure-axis-v1`)
-lässt den analytischen Überdruck weg. SPS-Solldruck, Impulsdauer sowie Geometrie-
+**Ohne analytischen Druck, mit Abmessungen · 18 Merkmale** (`physics-no-analytical-pressure-axis-v2`)
+lässt den analytischen Überdruck und die relativen Druckmerkmale weg. SPS-Solldruck, Impulsdauer sowie Geometrie-
 und Prozessmerkmale bleiben Eingaben. Für die geometrische Neuberechnung werden
 die archivierte STL, die Ausgangspose und die physische Düsenkonfiguration benötigt.
 Die Modelle unter **Physics-Informed Features** stehen zur Auswahl. Die Modelle
@@ -633,7 +647,7 @@ unter **Residual Learning** brauchen den SPS-Referenzdruck und sind bei diesem
 Merkmalsatz deaktiviert. AutoTune bewertet das Raster mit einem so trainierten
 Modell ohne analytische Druckberechnung und zeigt in **Analytisch [mbar]** `—` an.
 
-`physics-fill-2x2x2-axis-v1` hängt acht Materialanteile der vollständigen STL in ihrer
+`physics-fill-2x2x2-axis-v3` ergänzt den Merkmalsatz um acht Materialanteile der vollständigen STL in ihrer
 Ausgangspose an. Die eng umschließende Box wird entlang Höhe (H), Querrichtung (Q)
 und Kippkante (L) halbiert. H zeigt von der aktiven Bandfläche weg, L folgt dem
 vorzeichenbehafteten Drehbefehl und Q ergibt sich aus H × L. Jede Zelle enthält
@@ -662,7 +676,9 @@ Unter **Modellvalidierung** lassen sich gespeicherte Modelle auswählen und unab
   und STL-Füllgrade verwendet dieselben Versuchs-IDs und Testwerkstücke. **Referenzmodelle
   für Residual Learning mitprüfen** ergänzt für den Residual-GP den bestehenden OvR-GP
   und den Probit-GP mit Mittelwert null. Beim Residual-MLP ergänzt es das Netz mit
-  Physikgewicht 0 und 1 sowie den Residual-GP, jeweils auf denselben Falten.
+  Physikgewicht 0 und 1 sowie den Residual-GP. Beim Residual Random Forest wird der
+  Random Forest mit SPS-Druckreferenz auf denselben Falten geprüft.
+  Die Kreuzvalidierung der neuronalen Netze verwendet die Hyperparameter des gespeicherten Modells.
   Bei älteren Modellen stehen bereits gespeicherte Berichte zur
   Verfügung.
 - **Externe Prüfung starten** lädt das fertige Modell, berechnet Vorhersagen für separat

@@ -1,39 +1,49 @@
 """Select reviewed campaigns, inspect their coverage, and train flip classifiers."""
 
+from dataclasses import replace
 from pathlib import Path
+from time import perf_counter
 
 from bibazu_autotune.ml.artifacts import (
     FLIP_CLASSES,
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
     PHYSICS_INFORMED_FEATURES_LABEL,
+    RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_LEARNING_LABEL,
     RESIDUAL_MODEL_KINDS,
     model_directory,
 )
 from bibazu_autotune.ml.features import (
-    AXIS_FEATURE_VERSION,
-    AXIS_FILL_VERSION,
-    AXIS_NO_ANALYTICAL_PRESSURE_VERSION,
+    AXIS_GEOMETRY_FEATURE_VERSION,
+    AXIS_GEOMETRY_FILL_VERSION,
+    AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
+    GEOMETRY_VERSIONS,
     NO_ANALYTICAL_PRESSURE_VERSIONS,
+    RELATIVE_PRESSURE_VERSIONS,
     RESIDUAL_VERSION_BY_BASE,
     feature_list,
     model_coefficients,
 )
 from bibazu_autotune.model_defaults import ModelDefaultsStore
-from PyQt6.QtCore import QSignalBlocker, Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QProgressBar,
     QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -42,7 +52,8 @@ from PyQt6.QtWidgets import (
 from .physics_informed_features import CLASSIFIERS
 from .physics_informed_features.dataset import read_campaigns
 from .physics_informed_features.training import validate_training_data
-from .training_jobs import run_paired_training, run_training_jobs
+from .training_jobs import run_paired_training, run_training_jobs, training_targets
+from .training_progress import TrainingUpdate, format_training_time
 
 
 def find_campaigns(root, *, recursive):
@@ -66,16 +77,21 @@ def find_campaigns(root, *, recursive):
 
 class TrainingWorker(QThread):
     progress = pyqtSignal(str)
+    model_progress = pyqtSignal(object)
 
-    def __init__(self, operation, parent):
+    def __init__(self, operation, parent, *, reports_models=False):
         super().__init__(parent)
         self.operation = operation
+        self.reports_models = reports_models
         self.result = None
         self.error = ""
 
     def run(self):
         try:
-            self.result = self.operation(self.progress.emit)
+            if self.reports_models:
+                self.result = self.operation(self.progress.emit, self.model_progress.emit)
+            else:
+                self.result = self.operation(self.progress.emit)
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 
@@ -98,6 +114,8 @@ class TrainingPage(QWidget):
         self.worker = None
         self.validation_busy = False
         self.dataset = None
+        self.training_rows = {}
+        self.training_updates = {}
         self.model_configuration = model_configuration or (
             lambda: ModelDefaultsStore().load().configuration
         )
@@ -110,9 +128,12 @@ class TrainingPage(QWidget):
         form.addRow("Modellname", self.name)
         self.feature_mode = QComboBox()
         for label, version in (
-            ("Physik und Kippachse", AXIS_FEATURE_VERSION),
-            ("Ohne analytischen Druck, mit Kippachse", AXIS_NO_ANALYTICAL_PRESSURE_VERSION),
-            ("Physik, Kippachse und STL-Füllgrade", AXIS_FILL_VERSION),
+            ("Physik, Kippachse und Abmessungen", AXIS_GEOMETRY_FEATURE_VERSION),
+            (
+                "Ohne analytischen Druck, mit Abmessungen",
+                AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
+            ),
+            ("Physik, Kippachse, Abmessungen und STL-Füllgrade", AXIS_GEOMETRY_FILL_VERSION),
         ):
             self.feature_mode.addItem(f"{label} · {len(feature_list(version))} Merkmale", version)
         self.feature_mode.addItem("Physik und STL-Füllgrade als Paar trainieren", "paired")
@@ -174,6 +195,25 @@ class TrainingPage(QWidget):
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.training_progress = QProgressBar()
+        self.training_progress.setFormat("%v/%m Modelle abgeschlossen")
+        self.training_progress.hide()
+        layout.addWidget(self.training_progress)
+        self.training_table = QTableWidget(0, 4)
+        self.training_table.setHorizontalHeaderLabels(
+            ("Modell", "Fortschritt", "Trainingsdauer", "BLAS-Threads")
+        )
+        self.training_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.training_table.verticalHeader().hide()
+        header = self.training_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.training_table.setMaximumHeight(300)
+        self.training_table.hide()
+        layout.addWidget(self.training_table)
+        self.training_timer = QTimer(self)
+        self.training_timer.setInterval(1000)
+        self.training_timer.timeout.connect(self.refresh_training_times)
         self.report = QTextBrowser()
         layout.addWidget(self.report, 2)
         self.name.textChanged.connect(self.update_controls)
@@ -308,6 +348,14 @@ class TrainingPage(QWidget):
         kinds = self.selected_model_kinds()
         if not kinds:
             return "Mindestens ein Modell auswählen."
+        if (
+            RANDOM_FOREST_MODEL_KIND in kinds
+            and self.dataset.feature_version in RESIDUAL_VERSION_BY_BASE
+            and self.dataset.feature_version not in RELATIVE_PRESSURE_VERSIONS
+        ):
+            return (
+                "Für den Random Forest den SPS-Referenzdruck mit einlesen. Daten erneut einlesen."
+            )
         try:
             validate_training_data(self.dataset, kinds)
         except ValueError as exc:
@@ -327,12 +375,14 @@ class TrainingPage(QWidget):
                 self.status.setText("Trainingsdaten bereit.")
         self.update_controls()
 
-    def start_worker(self, operation, on_result):
+    def start_worker(self, operation, on_result, *, reports_models=False):
         if self.worker is not None or self.validation_busy:
             return
-        worker = TrainingWorker(operation, self)
+        worker = TrainingWorker(operation, self, reports_models=reports_models)
         self.worker = worker
         worker.progress.connect(self.status.setText)
+        if reports_models:
+            worker.model_progress.connect(self.show_training_update)
         worker.finished.connect(lambda: self.finish_worker(worker, on_result))
         self.update_controls()
         self.busy_changed.emit(True)
@@ -342,8 +392,21 @@ class TrainingPage(QWidget):
         self.worker = None
         if worker.error:
             self.status.setText("Fehler: " + worker.error)
+            if worker.reports_models:
+                for (kind, version), update in self.training_updates.copy().items():
+                    if update.phase not in ("finished", "failed"):
+                        self.show_training_update(
+                            TrainingUpdate(
+                                kind,
+                                version,
+                                "failed",
+                                f"Fehler · {worker.error}",
+                            )
+                        )
         else:
             on_result(worker.result)
+        if worker.reports_models:
+            self.training_timer.stop()
         self.update_controls()
         self.busy_changed.emit(False)
         worker.deleteLater()
@@ -357,8 +420,10 @@ class TrainingPage(QWidget):
         self.report.clear()
         self.status.setText("Lese Kampagnen und berechne Merkmale …")
         mode = self.feature_mode.currentData()
-        version = AXIS_FILL_VERSION if mode == "paired" else mode
-        if RESIDUAL_MODEL_KINDS.intersection(self.selected_model_kinds()):
+        version = AXIS_GEOMETRY_FILL_VERSION if mode == "paired" else mode
+        if version in RESIDUAL_VERSION_BY_BASE and RESIDUAL_MODEL_KINDS.intersection(
+            self.selected_model_kinds()
+        ):
             version = RESIDUAL_VERSION_BY_BASE[version]
         try:
             coefficients = self.current_coefficients()
@@ -380,6 +445,10 @@ class TrainingPage(QWidget):
             f"{len(data.campaigns)} Kampagnen",
             " · ".join(f"{label}: {counts[label]}" for label in FLIP_CLASSES),
         ]
+        if data.feature_version in RELATIVE_PRESSURE_VERSIONS:
+            lines.append("Druckdifferenz und Druckverhältnis zur SPS-Referenz sind enthalten.")
+        if data.feature_version in GEOMETRY_VERSIONS:
+            lines.append("Länge, Breite, Höhe und Kippkantenlänge sind enthalten.")
         for part, info in data.by_part.items():
             summary = " · ".join(f"{label}: {info['counts'][label]}" for label in FLIP_CLASSES)
             lines.append(f"{info['name']} ({part[:8]}) · {summary}")
@@ -419,15 +488,74 @@ class TrainingPage(QWidget):
         directory = model_directory()
         labels = " und ".join(FLIP_MODEL_LABELS[kind] for kind in kinds)
         self.status.setText(f"Training startet für {labels} …")
-        run = (
-            run_paired_training
-            if self.feature_mode.currentData() == "paired"
-            else run_training_jobs
-        )
+        paired = self.feature_mode.currentData() == "paired"
+        self.start_training_progress(dataset.feature_version, kinds, paired=paired)
+        run = run_paired_training if paired else run_training_jobs
         self.start_worker(
-            lambda progress: run(dataset, names, directory, progress),
+            lambda progress, model_progress: run(
+                dataset,
+                names,
+                directory,
+                progress,
+                model_progress=model_progress,
+            ),
             self.show_models,
+            reports_models=True,
         )
+
+    def start_training_progress(self, version, kinds, *, paired):
+        targets = training_targets(version, kinds, paired=paired)
+        self.training_rows = {key: row for row, key in enumerate(targets)}
+        self.training_updates = {}
+        self.training_table.setRowCount(len(targets))
+        self.training_progress.setRange(0, len(targets))
+        self.training_progress.setValue(0)
+        for row, (kind, feature_version) in enumerate(targets):
+            label = FLIP_MODEL_LABELS[kind]
+            if paired:
+                label += f" · {feature_version}"
+            for column, value in enumerate((label, "Wartet", "—", "—")):
+                self.training_table.setItem(row, column, QTableWidgetItem(value))
+            self.training_updates[kind, feature_version] = TrainingUpdate(
+                kind,
+                feature_version,
+                "waiting",
+                "Wartet",
+            )
+        self.training_table.show()
+        self.training_progress.show()
+        self.training_timer.start()
+
+    def show_training_update(self, update):
+        key = update.model_kind, update.feature_version
+        if key not in self.training_rows:
+            return
+        previous = self.training_updates[key]
+        if update.phase in ("finished", "failed") and update.training_seconds is None:
+            duration = previous.training_seconds
+            if duration is None and previous.started_at is not None:
+                duration = perf_counter() - previous.started_at
+            update = replace(update, training_seconds=duration)
+        self.training_updates[key] = update
+        row = self.training_rows[key]
+        self.training_table.item(row, 1).setText(update.message)
+        self.training_table.item(row, 1).setToolTip(update.message)
+        threads = update.blas_threads or previous.blas_threads
+        if threads is not None:
+            self.training_table.item(row, 3).setText(str(threads))
+        self.training_progress.setValue(
+            sum(event.phase in ("finished", "failed") for event in self.training_updates.values())
+        )
+        self.refresh_training_times()
+
+    def refresh_training_times(self):
+        now = perf_counter()
+        for key, update in self.training_updates.items():
+            seconds = update.training_seconds
+            if seconds is None and update.started_at is not None:
+                seconds = now - update.started_at
+            cell = self.training_table.item(self.training_rows[key], 2)
+            cell.setText(format_training_time(seconds))
 
     def show_models(self, results):
         statuses = []
@@ -442,8 +570,21 @@ class TrainingPage(QWidget):
                 reports.append(f"{label}\n{status}")
             else:
                 status = "Modell gespeichert · Prüfung ausstehend"
-                reports.append(f"{label}\n{result.path}")
+                reports.append(
+                    f"{label}\n{result.path}\n"
+                    f"Trainingsdauer {format_training_time(result.training_seconds)}"
+                )
                 saved.append(result.path)
+            self.show_training_update(
+                TrainingUpdate(
+                    result.model_kind,
+                    result.feature_version,
+                    "finished" if result.path else "failed",
+                    status,
+                    training_seconds=result.training_seconds,
+                    blas_threads=result.blas_threads,
+                )
+            )
             statuses.append(f"{label} · {status}")
         self.status.setText("\n".join(statuses))
         self.report.setPlainText("\n\n".join(reports))

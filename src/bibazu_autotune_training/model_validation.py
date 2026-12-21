@@ -10,12 +10,19 @@ from pathlib import Path
 import numpy as np
 from bibazu_autotune.engine import atomic_json
 from bibazu_autotune.ml.artifacts import (
+    DEEP_MLP_MODEL_KIND,
     FLIP_CLASSES,
+    FOUR_LAYER_MLP_MODEL_KIND,
     GP_MODEL_KIND,
+    ORDINAL_GP_MODEL_KIND,
+    ORDINAL_MLP_MODEL_KIND,
+    RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
     RESIDUAL_MLP_MODEL_KIND,
+    RESIDUAL_RF_MODEL_KIND,
     TRAINING_SNAPSHOT_FILENAME,
     load_model,
+    model_feature_version,
     read_metadata,
 )
 from bibazu_autotune.ml.features import (
@@ -25,11 +32,16 @@ from bibazu_autotune.ml.features import (
     feature_list,
     target_angle_column,
 )
+from sklearn.base import clone
 from threadpoolctl import threadpool_limits
 
 from .physics_informed_features.dataset import read_campaigns
+from .physics_informed_features.gaussian_process import create_ordinal_gp
 from .physics_informed_features.training import (
+    model_factory,
     score_predictions,
+    select_blas_threads,
+    training_blas_threads,
     validate_on_parts,
     validation_folds,
 )
@@ -93,14 +105,31 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
     path = Path(path)
     metadata = read_metadata(path)
     model_kind = metadata["model_kind"]
-    create_model = CLASSIFIERS[model_kind].create
-    if model_kind == RESIDUAL_MLP_MODEL_KIND:
-        create_model = partial(create_model, prior_weight=metadata["prior_weight"])
+    if model_kind == ORDINAL_GP_MODEL_KIND:
+        # Existing ordinal GP artifacts can still be evaluated after retirement from training.
+        create_model = create_ordinal_gp
+    elif model_kind in (
+        RANDOM_FOREST_MODEL_KIND,
+        RESIDUAL_RF_MODEL_KIND,
+        DEEP_MLP_MODEL_KIND,
+        FOUR_LAYER_MLP_MODEL_KIND,
+        ORDINAL_MLP_MODEL_KIND,
+        RESIDUAL_MLP_MODEL_KIND,
+    ):
+        saved = load_model(path).estimator
+        create_model = partial(clone, saved)
+    else:
+        create_model = CLASSIFIERS[model_kind].create
     data = TrainingSnapshot.load(path, metadata)
     folds = validation_folds(data.features, data.labels, data.groups)
     angles = data.features[:, target_angle_column(data.version)]
+    largest_fold = max((len(train) for train, _ in folds), default=0)
+    threads_by_budget = {}
 
-    def validate(features, factory):
+    def validate(features, factory, kind=model_kind):
+        budget = training_blas_threads(kind)
+        if budget not in threads_by_budget:
+            threads_by_budget[budget] = select_blas_threads(budget, largest_fold, progress)
         return validate_on_parts(
             features,
             data.labels,
@@ -109,6 +138,7 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
             create_model=factory,
             folds=folds,
             angles=angles,
+            blas_threads=threads_by_budget[budget],
         )
 
     with threadpool_limits(limits=1):
@@ -127,7 +157,9 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
             reference = gp_cache.get(key) if gp_cache is not None else None
             if reference is None:
                 progress("Vergleich mit bestehendem OvR-Gaußprozess …")
-                reference = validate(reference_features, CLASSIFIERS[GP_MODEL_KIND].create)
+                reference = validate(
+                    reference_features, CLASSIFIERS[GP_MODEL_KIND].create, GP_MODEL_KIND
+                )
                 if gp_cache is not None:
                     gp_cache[key] = reference
             report["comparators"] = {"zero_mean_probit": zero_mean, GP_MODEL_KIND: reference}
@@ -137,7 +169,9 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
                 if weight == metadata["prior_weight"]:
                     continue
                 progress(f"Vergleich mit Residual-MLP · Physikgewicht {weight:g} …")
-                result = validate(data.features, partial(create_residual_mlp, prior_weight=weight))
+                parameters = saved.get_params(deep=False)
+                parameters["prior_weight"] = weight
+                result = validate(data.features, partial(create_residual_mlp, **parameters))
                 comparators[f"residual_mlp_{weight:g}"] = {**result, "prior_weight": weight}
             gp = CLASSIFIERS[RESIDUAL_GP_MODEL_KIND]
             if gp.max_trials is not None and len(data.labels) > gp.max_trials:
@@ -148,11 +182,24 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
             else:
                 progress("Vergleich mit Residual-Gaußprozess …")
                 try:
-                    reference = validate(data.features, gp.create)
+                    reference = validate(data.features, gp.create, RESIDUAL_GP_MODEL_KIND)
                 except (ValueError, np.linalg.LinAlgError) as exc:
                     reference = {"status": "unvalidated", "reason": str(exc)}
             comparators[RESIDUAL_GP_MODEL_KIND] = reference
             report["comparators"] = comparators
+        elif model_kind == RESIDUAL_RF_MODEL_KIND and references:
+            progress("Vergleich mit Random Forest mit SPS-Druckreferenz …")
+            reference_version = model_feature_version(data.version, RANDOM_FOREST_MODEL_KIND)
+            reference_features = (
+                data.features if reference_version == data.version else data.features[:, :-1]
+            )
+            report["comparators"] = {
+                RANDOM_FOREST_MODEL_KIND: validate(
+                    reference_features,
+                    model_factory(RANDOM_FOREST_MODEL_KIND, reference_version),
+                    RANDOM_FOREST_MODEL_KIND,
+                )
+            }
         elif gp_cache is not None and model_kind == GP_MODEL_KIND:
             gp_cache[data.reference_key(data.features, data.version)] = report
     return _save_report(path, "validation", report)

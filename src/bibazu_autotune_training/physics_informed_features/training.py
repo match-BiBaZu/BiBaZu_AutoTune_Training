@@ -1,16 +1,105 @@
 """Validate, fit, and export flip classifiers."""
 
+import os
+from contextlib import nullcontext
+from functools import partial
+from time import perf_counter
+
 import numpy as np
 from bibazu_autotune.ml.artifacts import (
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
+    ORDINAL_GP_MODEL_KIND,
+    RANDOM_FOREST_MODEL_KIND,
+    RESIDUAL_GP_MODEL_KIND,
     RESIDUAL_MODEL_KINDS,
+    model_feature_version,
     save_model,
 )
-from bibazu_autotune.ml.features import BASE_VERSION_BY_RESIDUAL
+from bibazu_autotune.ml.features import (
+    BASE_VERSION_BY_RESIDUAL,
+    GEOMETRY_VERSIONS,
+    RELATIVE_PRESSURE_VERSIONS,
+)
+from bibazu_autotune.ml.fit_progress import observe_fit
 from bibazu_autotune.ml.offset_coverage import OFFSET_TRAINING_SETUPS
 
+from ..training_progress import TrainingUpdate
 from ..training_registry import CLASSIFIERS
+from .gaussian_process import observe_gp_optimizer
+
+GP_MODEL_KINDS = frozenset((GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND, RESIDUAL_GP_MODEL_KIND))
+
+
+def model_factory(model_kind, feature_version):
+    create = CLASSIFIERS[model_kind].create
+    if model_kind == RANDOM_FOREST_MODEL_KIND and feature_version in GEOMETRY_VERSIONS:
+        # Current schemas already contain every input, including pressure-relative features.
+        # Their width can coincide with a legacy input containing a raw SPS reference.
+        return partial(create, use_reference_transform=False)
+    return create
+
+
+def available_training_cpus():
+    return getattr(os, "process_cpu_count", os.cpu_count)() or 1
+
+
+def training_blas_threads(model_kind, concurrent_jobs=1, concurrent_gp_jobs=None):
+    """Divide the CPU budget among GPs, reserving one thread for every other active job."""
+    if model_kind not in GP_MODEL_KINDS:
+        return 1
+    gp_jobs = concurrent_jobs if concurrent_gp_jobs is None else concurrent_gp_jobs
+    other_jobs = concurrent_jobs - gp_jobs
+    return max(1, (available_training_cpus() - other_jobs) // gp_jobs)
+
+
+def select_blas_threads(budget, samples, progress=lambda _message: None):
+    """Measure dense factorization speed within the available per-model CPU budget."""
+    if budget <= 1 or samples < 1000:
+        return 1
+
+    from scipy.linalg import cholesky
+    from threadpoolctl import threadpool_limits
+
+    progress(f"Ermittle passende BLAS-Threadzahl (bis zu {budget} je GP) …")
+    size = min(samples, 3000)
+    coordinates = np.linspace(0, 20, size)
+    try:
+        covariance = np.empty((size, size), dtype=np.float64)
+    except MemoryError:
+        progress(f"CPU-Messung übersprungen · {budget} BLAS-Threads je GP")
+        return budget
+    np.subtract(coordinates[:, None], coordinates[None, :], out=covariance)
+    np.square(covariance, out=covariance)
+    covariance *= -0.5
+    np.exp(covariance, out=covariance)
+    covariance.flat[:: size + 1] += 1
+
+    candidates = {1, budget, budget // 2}
+    threads = 2
+    while threads < budget:
+        candidates.add(threads)
+        threads *= 2
+
+    timings = {}
+    try:
+        for threads in sorted(candidates):
+            with threadpool_limits(limits=threads, user_api="blas"):
+                elapsed = []
+                for _ in range(2):
+                    started = perf_counter()
+                    cholesky(covariance, lower=True, check_finite=False)
+                    elapsed.append(perf_counter() - started)
+            timings[threads] = min(elapsed)
+    except (MemoryError, np.linalg.LinAlgError):
+        progress(f"CPU-Messung übersprungen · {budget} BLAS-Threads je GP")
+        return budget
+
+    fastest = min(timings.values())
+    # Prefer the smaller allocation when the measured times are effectively equal.
+    selected = min(threads for threads, seconds in timings.items() if seconds <= fastest * 1.05)
+    progress(f"CPU-Messung abgeschlossen · {selected} BLAS-Threads je GP")
+    return selected
 
 
 def validate_training_data(dataset, model_kinds):
@@ -44,18 +133,24 @@ def validation_folds(features, labels, groups):
     return folds
 
 
-def validate_on_parts(features, labels, groups, progress, *, create_model, folds=None, angles=None):
+def validate_on_parts(
+    features, labels, groups, progress, *, create_model, folds=None, angles=None, blas_threads=1
+):
+    from threadpoolctl import threadpool_limits
+
     if folds is None:
         folds = validation_folds(features, labels, groups)
     ordered = sorted(set(labels))
     predictions = np.empty((len(labels), len(ordered))) if folds else None
     for i, (train, test) in enumerate(folds, 1):
         progress(f"Bauteilprüfung {i}/{len(folds)} …")
-        model = create_model().fit(features[train], labels[train])
-        classes = list(model.classes_)
-        predictions[test] = model.predict_proba(features[test])[
-            :, [classes.index(label) for label in ordered]
-        ]
+        model = create_model()
+        with threadpool_limits(limits=1), threadpool_limits(limits=blas_threads, user_api="blas"):
+            model.fit(features[train], labels[train])
+            classes = list(model.classes_)
+            predictions[test] = model.predict_proba(features[test])[
+                :, [classes.index(label) for label in ordered]
+            ]
     parts = np.asarray(groups)
     return {
         **score_predictions(labels, predictions, ordered, parts, angles),
@@ -119,25 +214,64 @@ def train_and_save(
     *,
     model_kind=GP_MODEL_KIND,
     comparison=None,
+    model_progress=None,
+    blas_threads=None,
 ):
     from threadpoolctl import threadpool_limits
 
     validate_training_data(dataset, (model_kind,))
-    create_model = CLASSIFIERS[model_kind].create
     features = np.asarray(dataset.features, dtype=np.float64)
     labels = np.asarray(dataset.labels)
     if dataset.trial_ids and len(dataset.trial_ids) != len(labels):
         raise ValueError("Versuchskennungen und Trainingszeilen passen nicht zusammen.")
-    feature_version = dataset.feature_version
-    residual = model_kind in RESIDUAL_MODEL_KINDS
-    if not residual and feature_version in BASE_VERSION_BY_RESIDUAL:
+    feature_version = model_feature_version(dataset.feature_version, model_kind)
+    if feature_version != dataset.feature_version:
         features = features[:, :-1]
-        feature_version = BASE_VERSION_BY_RESIDUAL[feature_version]
-    estimator = create_model()
-    with threadpool_limits(limits=1):
+    uses_reference = (
+        feature_version in BASE_VERSION_BY_RESIDUAL or feature_version in RELATIVE_PRESSURE_VERSIONS
+    )
+    estimator = model_factory(model_kind, feature_version)()
+    if blas_threads is None:
+        blas_threads = select_blas_threads(training_blas_threads(model_kind), len(labels), progress)
+    with threadpool_limits(limits=1), threadpool_limits(limits=blas_threads, user_api="blas"):
         progress(f"Trainiere {FLIP_MODEL_LABELS[model_kind]} auf allen ausgewählten Versuchen …")
-        estimator.fit(features, labels)
+        started = perf_counter()
+
+        def report(message):
+            model_progress(
+                TrainingUpdate(
+                    model_kind,
+                    feature_version,
+                    "training",
+                    message,
+                    started,
+                    blas_threads=blas_threads,
+                )
+            )
+
+        if model_progress is not None:
+            report("Training läuft")
+        optimizer = (
+            observe_gp_optimizer(estimator, len(set(labels)))
+            if model_kind == GP_MODEL_KIND and model_progress is not None
+            else nullcontext()
+        )
+        with observe_fit(report if model_progress is not None else None), optimizer:
+            estimator.fit(features, labels)
+        training_seconds = perf_counter() - started
     progress("Modell wird gespeichert …")
+    if model_progress is not None:
+        model_progress(
+            TrainingUpdate(
+                model_kind,
+                feature_version,
+                "saving",
+                "Modell wird gespeichert",
+                started,
+                training_seconds,
+                blas_threads,
+            )
+        )
     return save_model(
         estimator,
         {
@@ -146,6 +280,8 @@ def train_and_save(
             "part_groups": sorted(set(dataset.groups)),
             "class_counts": dict(dataset.counts),
             "trials": len(labels),
+            "training_seconds": training_seconds,
+            "training_blas_threads": blas_threads,
             "feature_bounds": np.column_stack(
                 [features.min(axis=0), features.max(axis=0)]
             ).tolist(),
@@ -156,7 +292,7 @@ def train_and_save(
                 if dataset.offset_training_setups
                 else {}
             ),
-            **({"scaling_defaults": dataset.scaling_defaults} if residual else {}),
+            **({"scaling_defaults": dataset.scaling_defaults} if uses_reference else {}),
             **({"comparison": comparison} if comparison is not None else {}),
             **(
                 {

@@ -7,11 +7,19 @@ from pathlib import Path
 
 import numpy as np
 import yaml
-from bibazu_autotune.analytical_model import ModelConfiguration, NozzleMount, Turn, resolve_turn
+from bibazu_autotune.analytical_model import (
+    ModelConfiguration,
+    NozzleMount,
+    Turn,
+    orient_body,
+    resolve_turn,
+    tipping_mechanics,
+)
 from bibazu_autotune.geometry import MeshAnalysis, analyze_stl, material_properties
 from bibazu_autotune.ml.features import (
     context_for_fixed_setup,
     finite_number,
+    geometry_features,
     with_model_coefficients,
 )
 from bibazu_autotune.ml.material_fill import material_fills
@@ -35,6 +43,11 @@ class ArchivedSetup:
         return context_for_fixed_setup(
             self.analysis, self.source, self.turn, self.mount, self.configuration, parameters
         )
+
+    def geometry_values(self):
+        body = orient_body(self.analysis, {"source_quaternion_xyzw": self.source})
+        mechanics = tipping_mechanics(body, self.turn, self.mount, self.configuration)
+        return geometry_features(body, mechanics)
 
 
 def _asset(store, kind):
@@ -252,7 +265,7 @@ def campaign_rotation_axis(store):
     return _recorded_turn(context, candidate, mount_axis, config).axis
 
 
-def campaign_setup(store, coefficients):
+def campaign_setup(store, coefficients=None):
     """Recover the physical inputs independently of the archived model results."""
     plan = store.plan
     snapshot = plan.snapshot
@@ -269,7 +282,9 @@ def campaign_setup(store, coefficients):
     ):
         finite_number(raw_config.get(name), name)
     raw_config["mounts"] = tuple(NozzleMount(**m) for m in raw_config["mounts"])
-    config = with_model_coefficients(ModelConfiguration(**raw_config), coefficients)
+    config = ModelConfiguration(**raw_config)
+    if coefficients is not None:
+        config = with_model_coefficients(config, coefficients)
     candidate = snapshot.get("candidate") or {}
     raw_mount = candidate.get("mount") or snapshot.get("candidate_mount")
     if candidate.get("mount") and snapshot.get("candidate_mount"):

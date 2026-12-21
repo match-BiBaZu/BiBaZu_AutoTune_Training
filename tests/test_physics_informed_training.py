@@ -26,6 +26,7 @@ from bibazu_autotune.ml.artifacts import (
     RESIDUAL_LEARNING_LABEL,
     RESIDUAL_MLP_MODEL_KIND,
     RESIDUAL_MODEL_KINDS,
+    RESIDUAL_RF_MODEL_KIND,
     TRAINING_SNAPSHOT_FILENAME,
     load_model,
     read_metadata,
@@ -33,14 +34,26 @@ from bibazu_autotune.ml.artifacts import (
 )
 from bibazu_autotune.ml.features import (
     AXIS_FEATURE_VERSION,
+    AXIS_FILL_VERSION,
+    AXIS_GEOMETRY_FEATURE_VERSION,
+    AXIS_GEOMETRY_FILL_VERSION,
+    AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
     AXIS_NO_ANALYTICAL_PRESSURE_VERSION,
+    AXIS_RELATIVE_FEATURE_VERSION,
+    AXIS_RELATIVE_FILL_VERSION,
+    AXIS_RESIDUAL_GEOMETRY_FILL_VERSION,
+    AXIS_RESIDUAL_GEOMETRY_VERSION,
+    AXIS_RESIDUAL_RELATIVE_FILL_VERSION,
+    AXIS_RESIDUAL_RELATIVE_VERSION,
     AXIS_RESIDUAL_VERSION,
     FEATURE_VERSION,
     FEATURES,
     RESIDUAL_VERSION,
     FeatureContext,
     context_from_snapshot,
+    feature_list,
     model_coefficients,
+    relative_pressure_values,
 )
 from bibazu_autotune.ml.grid_heatmap import point_summary
 from bibazu_autotune.ml.offset_coverage import OFFSET_TRAINING_SETUPS
@@ -53,6 +66,7 @@ from test_experiments import plan_assets as plan_assets
 from test_experiments_gui import training_window as training_window
 from threadpoolctl import threadpool_limits
 
+from bibazu_autotune_training import model_validation
 from bibazu_autotune_training.model_validation import cross_validate_model, evaluate_external_model
 from bibazu_autotune_training.models import SweepRange
 from bibazu_autotune_training.physics_informed_features.archived_geometry import campaign_setup
@@ -122,6 +136,125 @@ def campaign_for_part(
 def reconstructed_context(store, page):
     setup = campaign_setup(store, page.current_coefficients())
     return setup.feature_context(store.plan.parameters)
+
+
+@pytest.mark.parametrize(
+    "old_version,new_version,new_residual_version",
+    [
+        (AXIS_FEATURE_VERSION, AXIS_RELATIVE_FEATURE_VERSION, AXIS_RESIDUAL_RELATIVE_VERSION),
+        (AXIS_FILL_VERSION, AXIS_RELATIVE_FILL_VERSION, AXIS_RESIDUAL_RELATIVE_FILL_VERSION),
+    ],
+)
+def test_shared_relative_pressure_features_match_recommendation(
+    plan_assets, tmp_path, old_version, new_version, new_residual_version
+):
+    plan, _ = plan_assets
+    source = campaign_for_part(tmp_path, plan, 0)
+    coefficients = model_coefficients(ModelConfiguration())
+    paths = [source.directory]
+    old = read_campaigns(paths, old_version, coefficients=coefficients)
+    base = read_campaigns(paths, new_version, coefficients=coefficients)
+    residual = read_campaigns(paths, new_residual_version, coefficients=coefficients)
+    assert base.trial_ids == residual.trial_ids == old.trial_ids
+    np.testing.assert_array_equal(base.features[:, :-2], old.features)
+    np.testing.assert_array_equal(base.features, residual.features[:, :-1])
+    expected = [relative_pressure_values(row[0], row[-1]) for row in residual.features]
+    np.testing.assert_allclose(base.features[:, -2:], expected)
+
+    context = campaign_setup(source, coefficients).feature_context(source.plan.parameters)
+
+    class Probe:
+        classes = FLIP_CLASSES
+        metadata = {}
+
+        def __init__(self, dataset):
+            self.feature_version = dataset.feature_version
+            self.feature_bounds = np.column_stack(
+                (dataset.features.min(0), dataset.features.max(0))
+            )
+            self.rows = []
+
+        def probabilities(self, X):
+            self.rows.extend(X)
+            return np.full((len(X), 3), 1 / 3)
+
+    for data in (base, residual):
+        probe = Probe(data)
+        pressure, duration = map(int, data.features[0, :2])
+        points = score_grid(
+            probe, context, GridRange(pressure, pressure, 1), GridRange(duration, duration, 1)
+        )
+        np.testing.assert_allclose(probe.rows[0], data.features[0])
+        assert points[0].reference_sps_mbar == pytest.approx(residual.features[0, -1])
+
+
+@pytest.mark.parametrize(
+    "old_version,new_version,new_residual_version",
+    [
+        (
+            AXIS_RELATIVE_FEATURE_VERSION,
+            AXIS_GEOMETRY_FEATURE_VERSION,
+            AXIS_RESIDUAL_GEOMETRY_VERSION,
+        ),
+        (
+            AXIS_RELATIVE_FILL_VERSION,
+            AXIS_GEOMETRY_FILL_VERSION,
+            AXIS_RESIDUAL_GEOMETRY_FILL_VERSION,
+        ),
+    ],
+)
+def test_geometry_features_match_training_and_prediction(
+    plan_assets, tmp_path, old_version, new_version, new_residual_version
+):
+    plan, _ = plan_assets
+    upright = campaign_for_part(tmp_path, plan, 0)
+    rotated = campaign_for_part(
+        tmp_path,
+        replace(
+            plan,
+            context=manual_context(
+                "part",
+                plan.context["mesh_sha256"],
+                [0, 2**-0.5, 0, 2**-0.5],
+                [0, 1, 0, 0],
+                rotation_axis="y",
+                signed_angle_deg=90,
+            ),
+        ),
+        1,
+    )
+    coefficients = model_coefficients(ModelConfiguration())
+    paths = [upright.directory, rotated.directory]
+    old = read_campaigns(paths, old_version, coefficients=coefficients)
+    base = read_campaigns(paths, new_version, coefficients=coefficients)
+    residual = read_campaigns(paths, new_residual_version, coefficients=coefficients)
+    assert base.trial_ids == residual.trial_ids == old.trial_ids
+    np.testing.assert_array_equal(base.features[:, :-4], old.features)
+    np.testing.assert_array_equal(base.features, residual.features[:, :-1])
+    expected = [(35, 30, 20, 30)] * 3 + [(20, 30, 40, 30)] * 3
+    np.testing.assert_allclose(base.features[:, -4:], expected, atol=1e-6)
+    archived = read_campaigns(paths, new_version)
+    assert archived.trial_ids == base.trial_ids
+    np.testing.assert_allclose(archived.features[:, -4:], expected, atol=1e-6)
+
+    artifact = train_and_save(
+        residual, "Geometrie", tmp_path / "models", model_kind=RANDOM_FOREST_MODEL_KIND
+    )
+    model = load_model(artifact)
+    assert model.feature_version == new_version
+    # The 21-column schema collides with an old residual schema's width.
+    # Both geometry and relative-pressure inputs must reach the forest intact.
+    assert len(model.estimator.feature_importances_) == base.features.shape[1]
+    for store, index in ((upright, 0), (rotated, 3)):
+        context = campaign_setup(store, coefficients).feature_context(store.plan.parameters)
+        pressure, duration = map(int, base.features[index, :2])
+        points = score_grid(
+            model, context, GridRange(pressure, pressure, 1), GridRange(duration, duration, 1)
+        )
+        np.testing.assert_allclose(
+            [points[0].probabilities[label] for label in FLIP_CLASSES],
+            model.probabilities(base.features[index : index + 1])[0],
+        )
 
 
 def test_training_and_prediction_use_rotation_axis(plan_assets, tmp_path):
@@ -225,7 +358,11 @@ def test_recompute_uses_actual_setup_and_current_coefficients(
     page.add_campaigns([store.directory])
     page.inspect_button.click()
     wait(lambda: page.worker is None)
-    np.testing.assert_array_equal(page.dataset.features, baseline.features)
+    shared = read_campaigns(
+        [store.directory], AXIS_GEOMETRY_FEATURE_VERSION, coefficients=coefficients
+    )
+    np.testing.assert_array_equal(page.dataset.features, shared.features)
+    np.testing.assert_array_equal(page.dataset.features[:, :-6], baseline.features)
     page.train_button.click()
     wait(lambda: page.worker is None)
     metadata = read_metadata(window.validation.selected_models()[0])
@@ -477,14 +614,65 @@ def test_scaled_model_export_preserves_class_probabilities(
 
 
 @pytest.mark.parametrize(
+    "kind,old_alpha,new_alpha",
+    [
+        (DEEP_MLP_MODEL_KIND, 0.1, 300.0),
+        (FOUR_LAYER_MLP_MODEL_KIND, 0.1, 300.0),
+        (ORDINAL_MLP_MODEL_KIND, 0.01, 0.03),
+        (RESIDUAL_MLP_MODEL_KIND, 0.001, 0.03),
+    ],
+)
+def test_mlp_validation_preserves_saved_regularization(
+    plan_assets, tmp_path, monkeypatch, kind, old_alpha, new_alpha
+):
+    plan, _ = plan_assets
+    paths = [campaign_for_part(tmp_path, plan, index).directory for index in range(2)]
+    residual = kind == RESIDUAL_MLP_MODEL_KIND
+    data = read_campaigns(paths, AXIS_RESIDUAL_VERSION if residual else AXIS_FEATURE_VERSION)
+    spec = CLASSIFIERS[kind]
+
+    def classifier(model):
+        return model if residual else model[-1]
+
+    assert classifier(spec.create()).alpha == new_alpha
+
+    def historical_model():
+        model = spec.create()
+        classifier(model).set_params(alpha=old_alpha, max_iter=50)
+        return model
+
+    with monkeypatch.context() as previous_settings:
+        previous_settings.setitem(CLASSIFIERS, kind, replace(spec, create=historical_model))
+        artifact = train_and_save(data, "Älteres MLP", tmp_path / "models", model_kind=kind)
+
+    prior_weights = []
+    observed_classifier = type(classifier(spec.create()))
+    original = model_validation.validate_on_parts
+
+    def observe(*args, create_model, **kwargs):
+        model = create_model()
+        candidate = model[-1] if hasattr(model, "steps") else model
+        if type(candidate) is observed_classifier:
+            assert candidate.alpha == old_alpha
+            assert candidate.max_iter == 50
+            prior_weights.append(getattr(candidate, "prior_weight", None))
+        return original(*args, create_model=create_model, **kwargs)
+
+    monkeypatch.setattr(model_validation, "validate_on_parts", observe)
+    report = cross_validate_model(artifact, references=residual)
+    assert report["status"] == "validated"
+    assert prior_weights == ([0.5, 0, 1] if residual else [None])
+
+
+@pytest.mark.parametrize(
     "model_kind",
     (
         GP_MODEL_KIND,
-        ORDINAL_GP_MODEL_KIND,
         RANDOM_FOREST_MODEL_KIND,
         DEEP_MLP_MODEL_KIND,
         FOUR_LAYER_MLP_MODEL_KIND,
         ORDINAL_MLP_MODEL_KIND,
+        RESIDUAL_RF_MODEL_KIND,
     ),
 )
 @pytest.mark.parametrize(
@@ -532,6 +720,11 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
         assert len(dialog.catalog) == 1
         model = load_model(dialog.selected_model.path)
         assert model.metadata["model_kind"] == model_kind
+        assert model.feature_version == (
+            AXIS_RESIDUAL_GEOMETRY_VERSION
+            if model_kind in RESIDUAL_MODEL_KINDS
+            else AXIS_GEOMETRY_FEATURE_VERSION
+        )
         assert model.classes == tuple(label for label in FLIP_CLASSES if label != missing)
         assert model.metadata["validation"]["status"] == "validated"
         assert len(model.metadata["validation"]["confusion_matrix"]) == 2
@@ -559,13 +752,18 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
     assert not errors
 
 
-def test_training_without_analytical_pressure(training_window, plan_assets, tmp_path, monkeypatch):
+@pytest.mark.parametrize("model_kind", [GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND])
+def test_training_without_analytical_pressure(
+    training_window, plan_assets, tmp_path, monkeypatch, model_kind
+):
     window, wait, errors = training_window
     plan, _ = plan_assets
     sources = [campaign_for_part(tmp_path, plan, index) for index in range(2)]
     paths = [source.directory for source in sources]
     page = window.training
-    physics = read_campaigns(paths, coefficients=page.current_coefficients())
+    physics = read_campaigns(
+        paths, AXIS_GEOMETRY_FEATURE_VERSION, coefficients=page.current_coefficients()
+    )
     manifest_path = paths[0] / "campaign.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     snapshot = manifest["plan"]["snapshot"]
@@ -580,18 +778,24 @@ def test_training_without_analytical_pressure(training_window, plan_assets, tmp_
     for option in residual_options:
         option.setChecked(True)
     page.feature_mode.setCurrentIndex(
-        page.feature_mode.findData(AXIS_NO_ANALYTICAL_PRESSURE_VERSION)
+        page.feature_mode.findData(AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION)
     )
     assert all(not option.isEnabled() and not option.isChecked() for option in residual_options)
+    page.model_checkboxes[GP_MODEL_KIND].setChecked(model_kind == GP_MODEL_KIND)
+    page.model_checkboxes[RANDOM_FOREST_MODEL_KIND].setChecked(
+        model_kind == RANDOM_FOREST_MODEL_KIND
+    )
     page.add_campaigns(paths)
     page.inspect_button.click()
     wait(lambda: page.worker is None)
     data = page.dataset
-    assert data.feature_version == AXIS_NO_ANALYTICAL_PRESSURE_VERSION
+    assert data.feature_version == AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION
     assert data.trial_ids == physics.trial_ids
     assert data.labels == physics.labels
     assert data.groups == physics.groups
-    np.testing.assert_array_equal(data.features, np.delete(physics.features, 2, axis=1))
+    physics_columns = [name for name, _ in feature_list(physics.feature_version)]
+    columns = [physics_columns.index(name) for name, _ in feature_list(data.feature_version)]
+    np.testing.assert_array_equal(data.features, physics.features[:, columns])
     assert page.train_button.isEnabled()
     page.train_button.click()
     wait(lambda: page.worker is None)
@@ -626,14 +830,17 @@ def test_training_without_analytical_pressure(training_window, plan_assets, tmp_
     assert not errors
 
 
-@pytest.mark.parametrize("kind", [GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND, RESIDUAL_GP_MODEL_KIND])
+@pytest.mark.parametrize(
+    "kind",
+    [GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND, RESIDUAL_GP_MODEL_KIND, RESIDUAL_RF_MODEL_KIND],
+)
 def test_training_only_fits_one_estimator(plan_assets, tmp_path, monkeypatch, kind):
     plan, _ = plan_assets
     stores = [campaign_for_part(tmp_path, plan, index) for index in range(2)]
     paths = [store.directory for store in stores]
     data = (
         read_campaigns(paths, RESIDUAL_VERSION)
-        if kind == RESIDUAL_GP_MODEL_KIND
+        if kind in RESIDUAL_MODEL_KINDS or kind == RANDOM_FOREST_MODEL_KIND
         else (read_campaigns(paths))
     )
     spec = CLASSIFIERS[kind]
@@ -752,13 +959,13 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
     assert page.selected_model_kinds() == (GP_MODEL_KIND,)
     expected_kinds = (
         GP_MODEL_KIND,
-        ORDINAL_GP_MODEL_KIND,
         RANDOM_FOREST_MODEL_KIND,
         DEEP_MLP_MODEL_KIND,
         FOUR_LAYER_MLP_MODEL_KIND,
         ORDINAL_MLP_MODEL_KIND,
     )
     assert set(page.model_checkboxes) == {*expected_kinds, *RESIDUAL_MODEL_KINDS}
+    assert ORDINAL_GP_MODEL_KIND not in page.model_checkboxes
     page.name.setText("Vergleich")
     for kind in expected_kinds:
         page.model_checkboxes[kind].setChecked(True)
@@ -771,6 +978,13 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
     wait(lambda: page.worker is None, timeout=60)
     assert page.status.text().count("Modell gespeichert") == len(expected_kinds)
     assert page.status.text().count("Prüfung ausstehend") == len(expected_kinds)
+    assert page.training_progress.value() == page.training_progress.maximum() == len(expected_kinds)
+    assert page.training_table.rowCount() == len(expected_kinds)
+    assert not page.training_timer.isActive()
+    assert all(
+        update.phase == "finished" and update.training_seconds > 0
+        for update in page.training_updates.values()
+    )
     window.validation.cross_button.click()
     wait(lambda: window.validation.worker is None, timeout=60)
     assert window.validation.report.toPlainText().count("Konfusionsmatrix") == len(expected_kinds)
@@ -798,6 +1012,7 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
             elif model_kind == FOUR_LAYER_MLP_MODEL_KIND:
                 assert model.estimator.steps[-1][1].hidden_layer_sizes == (32, 16, 8, 4)
             assert model.metadata["model_approach"] == PHYSICS_INFORMED_FEATURES
+            assert model.feature_version == AXIS_GEOMETRY_FEATURE_VERSION
             assert model.classes == FLIP_CLASSES
             assert model.metadata["name"].startswith("Vergleich · ")
             assert str(entry.path) in page.report.toPlainText()
@@ -875,7 +1090,7 @@ def test_residual_training_compares_both_angles_on_shared_trials(
     page.add_campaigns([source.directory for source in sources])
     page.inspect_button.click()
     wait(lambda: page.worker is None)
-    assert page.dataset.feature_version == AXIS_RESIDUAL_VERSION
+    assert page.dataset.feature_version == AXIS_RESIDUAL_GEOMETRY_VERSION
     assert len(page.dataset.trial_ids) == 12
     assert overflow.campaign_id not in page.dataset.campaigns
     assert page.dataset.scaling_defaults == ()
@@ -905,7 +1120,7 @@ def test_residual_training_compares_both_angles_on_shared_trials(
         mlp = models[RESIDUAL_MLP_MODEL_KIND]
         assert mlp.metadata["prior_weight"] == mlp.estimator.prior_weight == 0.5
         assert mlp.metadata["comparison"] == residual.metadata["comparison"]
-        assert mlp.feature_version == AXIS_RESIDUAL_VERSION
+        assert mlp.feature_version == AXIS_RESIDUAL_GEOMETRY_VERSION
         np.testing.assert_allclose(mlp.probabilities(page.dataset.features).sum(axis=1), 1)
         comparison = residual.metadata["comparison"]
         assert len(residual.metadata["validation"]["test_parts_by_fold"]) == 4
@@ -956,7 +1171,7 @@ def test_residual_training_compares_both_angles_on_shared_trials(
 def test_failed_gp_job_does_not_discard_forest(training_window, plan_assets, tmp_path):
     window, _, _ = training_window
     plan, _ = plan_assets
-    data = read_campaigns([campaign_for_part(tmp_path, plan, 0).directory])
+    data = read_campaigns([campaign_for_part(tmp_path, plan, 0).directory], AXIS_RESIDUAL_VERSION)
     repeats = MAX_GP_TRIALS // len(data.labels) + 1
     data = replace(
         data,

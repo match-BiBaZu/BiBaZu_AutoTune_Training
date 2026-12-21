@@ -64,6 +64,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .console_mode import quickedit_disabled
 from .models import (
     DEFAULT_REPEAT_TIMING,
     DEFAULT_SETTLING_SECONDS,
@@ -1654,6 +1655,7 @@ def git_metadata(root):
     return {}
 
 
+@quickedit_disabled()
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pressure-url", help="Externe AutoTune-SPS-API")

@@ -1,5 +1,8 @@
 """Gaussian-process classifiers for physics-informed features."""
 
+import warnings
+from contextlib import contextmanager
+
 MAX_GP_TRIALS = 10_000
 
 
@@ -31,3 +34,46 @@ def create_ordinal_gp():
     from sklearn.preprocessing import StandardScaler
 
     return make_pipeline(StandardScaler(), OrdinalGaussianProcessClassifier(kernel=_gp_kernel()))
+
+
+@contextmanager
+def observe_gp_optimizer(estimator, class_count):
+    """Use sklearn's optimizer interface and restore its serializable default after fitting."""
+    from bibazu_autotune.ml.fit_progress import optimization_callback
+    from scipy.optimize import minimize
+    from sklearn.exceptions import ConvergenceWarning
+
+    classifier = estimator[-1]
+    original = classifier.optimizer
+    if original != "fmin_l_bfgs_b":
+        yield
+        return
+    class_count = 1 if class_count == 2 else class_count
+    current_class = 0
+
+    def optimizer(objective, initial_theta, bounds):
+        nonlocal current_class
+        current_class += 1
+        result = minimize(
+            objective,
+            initial_theta,
+            method="L-BFGS-B",
+            jac=True,
+            bounds=bounds,
+            callback=optimization_callback(f"Klasse {current_class}/{class_count}"),
+        )
+        if not result.success:
+            warnings.warn(f"L-BFGS-B: {result.message}", ConvergenceWarning, stacklevel=2)
+        return result.x, result.fun
+
+    classifier.optimizer = optimizer
+    try:
+        yield
+    finally:
+        classifier.optimizer = original
+        binary = getattr(classifier, "base_estimator_", None)
+        if hasattr(binary, "estimator"):
+            for submodel in [binary.estimator, *getattr(binary, "estimators_", ())]:
+                submodel.optimizer = original
+        elif binary is not None:
+            binary.optimizer = original

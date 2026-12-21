@@ -15,9 +15,12 @@ from bibazu_autotune.ml.features import (
     BASE_VERSION_BY_FILL,
     BASE_VERSION_BY_RESIDUAL,
     FIXED_SETUP_METHOD,
+    GEOMETRY_VERSIONS,
     NO_ANALYTICAL_PRESSURE_VERSIONS,
+    RELATIVE_PRESSURE_VERSIONS,
     context_from_snapshot,
     feature_list,
+    relative_pressure_values,
     with_model_coefficients,
 )
 
@@ -91,8 +94,11 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
     with_pressure = feature_version not in NO_ANALYTICAL_PRESSURE_VERSIONS
     with_axis = feature_version in AXIS_VERSIONS
     residual = feature_version in BASE_VERSION_BY_RESIDUAL
+    with_relative = feature_version in RELATIVE_PRESSURE_VERSIONS
+    needs_reference = residual or with_relative
     base_version = BASE_VERSION_BY_RESIDUAL.get(feature_version, feature_version)
     with_fills = base_version in BASE_VERSION_BY_FILL
+    with_geometry = feature_version in GEOMETRY_VERSIONS
     rows, labels, groups = [], [], []
     trial_ids, geometry_exclusions, scaling_defaults = [], [], []
     offset_training_setups = []
@@ -129,7 +135,7 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
                 part = hashes.pop()
         if not isinstance(part, str) or not part:
             exclusions["STL-Kennung fehlt"] += len(trials)
-            if recompute or with_fills:
+            if recompute or with_fills or with_geometry:
                 geometry_exclusions.extend(
                     (store.campaign_id, record["trial_id"], "STL-Kennung fehlt")
                     for record in trials
@@ -141,7 +147,7 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
         contexts = {}
         setup = None
         setup_error = None
-        fills, geometry_error = None, None
+        fills, geometry, geometry_error = None, None, None
         for record in trials:
             label, reason = trial_label(record, store.annotation(record["trial_id"]))
             if reason:
@@ -200,7 +206,7 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
                 key = setup_key, duration
                 if key not in references:
                     analytical = context.analytical_gauge(duration) if with_pressure else None
-                    reference = (context.reference_sps_mbar(analytical),) if residual else ()
+                    reference = context.reference_sps_mbar(analytical) if needs_reference else None
                     references[key] = analytical, reference
                 analytical, reference = references[key]
                 if with_pressure:
@@ -209,6 +215,7 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
                     row = context.row_without_analytical_pressure(array["pressure_mbar"], duration)
                 if with_axis:
                     row += context.axis_values()
+                relative = relative_pressure_values(row[0], reference) if with_relative else ()
             except (
                 ValueError,
                 TypeError,
@@ -239,14 +246,35 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
                         yaml.YAMLError,
                     ) as exc:
                         geometry_error = f"Geometrie unvollständig: {exc}"
-                if geometry_error:
-                    exclusions[geometry_error] += 1
-                    geometry_exclusions.append(
-                        (store.campaign_id, record["trial_id"], geometry_error)
+            if with_geometry and geometry is None and geometry_error is None:
+                try:
+                    geometry = (
+                        context.geometry_values()
+                        if recompute
+                        else campaign_setup(store).geometry_values()
                     )
-                    continue
-                row += fills
-            rows.append(row + reference)
+                except (
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    IndexError,
+                    AttributeError,
+                    OverflowError,
+                    yaml.YAMLError,
+                ) as exc:
+                    geometry_error = f"Geometrie unvollständig: {exc}"
+            if geometry_error:
+                exclusions[geometry_error] += 1
+                geometry_exclusions.append((store.campaign_id, record["trial_id"], geometry_error))
+                continue
+            rows.append(
+                row
+                + (fills if with_fills else ())
+                + relative
+                + (geometry if with_geometry else ())
+                + ((reference,) if residual else ())
+            )
             trial_ids.append((store.campaign_id, record["trial_id"]))
             labels.append(label)
             groups.append(part)
@@ -269,7 +297,7 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
                 offset_setup = None  # Older archives can lack the evidence for an offset notice.
             if offset_setup is not None and offset_setup not in offset_training_setups:
                 offset_training_setups.append(offset_setup)
-            if residual and not recompute:
+            if needs_reference and not recompute:
                 missing = tuple(
                     key.removeprefix("pressure_scale_")
                     for key in ("pressure_scale_a", "pressure_scale_b_pa")

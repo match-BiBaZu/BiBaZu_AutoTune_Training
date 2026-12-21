@@ -20,13 +20,14 @@ from bibazu_autotune.ml.artifacts import (
     RESIDUAL_GP_MODEL_KIND,
     RESIDUAL_MLP_MODEL_KIND,
     RESIDUAL_MODEL_KINDS,
+    RESIDUAL_RF_MODEL_KIND,
     load_model,
 )
 from bibazu_autotune.ml.features import (
-    AXIS_FEATURE_VERSION,
-    AXIS_FILL_VERSION,
-    AXIS_RESIDUAL_FILL_VERSION,
-    AXIS_RESIDUAL_VERSION,
+    AXIS_GEOMETRY_FEATURE_VERSION,
+    AXIS_GEOMETRY_FILL_VERSION,
+    AXIS_RESIDUAL_GEOMETRY_FILL_VERSION,
+    AXIS_RESIDUAL_GEOMETRY_VERSION,
     FILL_VERSION,
     context_for_candidate,
 )
@@ -51,13 +52,15 @@ def campaign(root, template, name, size=1, corner=False, angle=180, physical=Fal
     mesh.export(path)
     analysis = analyze_stl(path, density=1200)
     source = (0, 0, 0, 1)
-    turn = Turn("x", angle)
+    # The current nozzle layout supports a full physical turn of these boxes around Y.
+    axis = "y" if physical else "x"
+    turn = Turn(axis, angle)
     pose = manual_context(
         name,
         analysis.sha256,
         source,
-        rotate(source, "x", angle),
-        rotation_axis="x",
+        rotate(source, axis, angle),
+        rotation_axis=axis,
         signed_angle_deg=angle,
     )
     config = ModelConfiguration()
@@ -219,7 +222,13 @@ def test_reconstruct_archived_sources(tmp_path, plan_assets, evidence):
 
 
 @pytest.mark.parametrize(
-    "model_kind", [RANDOM_FOREST_MODEL_KIND, RESIDUAL_GP_MODEL_KIND, RESIDUAL_MLP_MODEL_KIND]
+    "model_kind",
+    [
+        RANDOM_FOREST_MODEL_KIND,
+        RESIDUAL_GP_MODEL_KIND,
+        RESIDUAL_MLP_MODEL_KIND,
+        RESIDUAL_RF_MODEL_KIND,
+    ],
 )
 def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, model_kind):
     window, wait, errors = training_window
@@ -241,7 +250,9 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
     assert missing.trials()[0]["trial_id"] in page.report.toPlainText()
     page.train_button.click()
     wait(lambda: page.worker is None, timeout=60)
-    window.validation.references.setChecked(model_kind == RESIDUAL_GP_MODEL_KIND)
+    window.validation.references.setChecked(
+        model_kind in (RESIDUAL_GP_MODEL_KIND, RESIDUAL_RF_MODEL_KIND)
+    )
     window.validation.cross_button.click()
     wait(lambda: window.validation.worker is None, timeout=60)
     assert "18 gemeinsame Versuche" in window.validation.report.toPlainText()
@@ -255,15 +266,17 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
     validations = []
     try:
         versions = (
-            {AXIS_RESIDUAL_VERSION, AXIS_RESIDUAL_FILL_VERSION}
+            {AXIS_RESIDUAL_GEOMETRY_VERSION, AXIS_RESIDUAL_GEOMETRY_FILL_VERSION}
             if model_kind in RESIDUAL_MODEL_KINDS
-            else {AXIS_FEATURE_VERSION, AXIS_FILL_VERSION}
+            else {AXIS_GEOMETRY_FEATURE_VERSION, AXIS_GEOMETRY_FILL_VERSION}
         )
         assert {entry.feature_version for entry in dialog.catalog} == versions
         for entry in dialog.catalog:
             model = load_model(entry.path)
             if model_kind == RESIDUAL_GP_MODEL_KIND:
                 assert GP_MODEL_KIND in model.metadata["validation"]["comparators"]
+            if model_kind == RESIDUAL_RF_MODEL_KIND:
+                assert RANDOM_FOREST_MODEL_KIND in model.metadata["validation"]["comparators"]
             comparisons.append(model.metadata["comparison"])
             validations.append(model.metadata["validation"])
             dialog.select_model(entry)
@@ -273,8 +286,11 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
             assert dialog.grid.rowCount() == 459
             for point in dialog.grid.rows:
                 assert sum(point.probabilities.values()) == pytest.approx(1)
-                with_fill = entry.feature_version in (AXIS_FILL_VERSION, AXIS_RESIDUAL_FILL_VERSION)
-                expected = ("fill_h0_q0_l1",) if with_fill else ()
+                with_fill = entry.feature_version in (
+                    AXIS_GEOMETRY_FILL_VERSION,
+                    AXIS_RESIDUAL_GEOMETRY_FILL_VERSION,
+                )
+                expected = ("fill_h1_q0_l0",) if with_fill else ()
                 assert tuple(n for n in point.outside_features if n.startswith("fill_")) == expected
     finally:
         dialog.close()

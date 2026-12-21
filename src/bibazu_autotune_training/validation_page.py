@@ -1,10 +1,12 @@
 """Run and inspect both validation methods for saved models."""
 
+from math import isfinite
 from pathlib import Path
 
 from bibazu_autotune.ml.artifacts import (
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
+    RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
     RESIDUAL_MODEL_KINDS,
     TRAINING_SNAPSHOT_FILENAME,
@@ -29,6 +31,7 @@ from PyQt6.QtWidgets import (
 
 from .model_validation import cross_validate_model, evaluate_external_model
 from .training_page import TrainingWorker
+from .training_progress import format_training_time
 
 CHECKS = {"validation": "Kreuzvalidierung", "external_validation": "Externe Prüfung"}
 
@@ -258,6 +261,13 @@ class ValidationPage(QWidget):
         for path, model in zip(paths, models, strict=True):
             kind = FLIP_MODEL_LABELS[model["model_kind"]]
             lines = [f"{model.get('name', kind)} · {model['feature_version']}"]
+            duration = model.get("training_seconds")
+            if isinstance(duration, (int, float)) and isfinite(duration) and duration >= 0:
+                timing = f"Trainingsdauer {format_training_time(duration)}"
+                threads = model.get("training_blas_threads")
+                if type(threads) is int and threads > 0:
+                    timing += f" · {threads} BLAS-Threads"
+                lines.append(timing)
             if isinstance(weight := model.get("prior_weight"), (int, float)):
                 lines.append(f"Physikgewicht λ = {weight:g}".replace(".", ","))
             if not (path / TRAINING_SNAPSHOT_FILENAME).is_file():
@@ -268,6 +278,7 @@ class ValidationPage(QWidget):
             titles = {
                 "zero_mean_probit": "Probit-GP mit m = 0",
                 GP_MODEL_KIND: "Bestehender OvR-GP",
+                RANDOM_FOREST_MODEL_KIND: "Random Forest mit SPS-Referenzdruck",
                 RESIDUAL_GP_MODEL_KIND: FLIP_MODEL_LABELS[RESIDUAL_GP_MODEL_KIND],
             }
             for key, result in comparators.items():

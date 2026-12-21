@@ -2,11 +2,11 @@
 
 
 def create_deep_mlp():
-    return _create_mlp((32, 16), alpha=0.1, max_iter=1000)
+    return _create_mlp((32, 16), alpha=300.0, max_iter=2000)
 
 
 def create_four_layer_mlp():
-    return _create_mlp((32, 16, 8, 4), alpha=0.1, max_iter=1500)
+    return _create_mlp((32, 16, 8, 4), alpha=300.0, max_iter=1500)
 
 
 def create_ordinal_mlp():
