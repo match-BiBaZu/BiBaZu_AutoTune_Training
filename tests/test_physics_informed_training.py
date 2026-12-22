@@ -843,6 +843,7 @@ def test_training_without_analytical_pressure(
     def unexpected_pressure_calculation(*_args):
         raise AssertionError("Der Merkmalsatz darf keinen analytischen Druck berechnen.")
 
+    analytical_gauge = FeatureContext.analytical_gauge
     monkeypatch.setattr(FeatureContext, "analytical_gauge", unexpected_pressure_calculation)
     residual_options = [page.model_checkboxes[kind] for kind in RESIDUAL_MODEL_KINDS]
     for option in residual_options:
@@ -872,6 +873,8 @@ def test_training_without_analytical_pressure(
     window.validation.cross_button.click()
     wait(lambda: window.validation.worker is None)
 
+    # The recommendation may calculate an independent reference for display.
+    monkeypatch.setattr(FeatureContext, "analytical_gauge", analytical_gauge)
     source = sources[0]
     context = reconstructed_context(source, page)
     dialog = RecommendationDialog(context, source.plan.snapshot["mesh_sha256"], "Teil", window)
@@ -899,6 +902,21 @@ def test_training_without_analytical_pressure(
             [point.probabilities[label] for label in model.classes],
             model.probabilities(data.features[row : row + 1])[0],
         )
+        gauge = context.analytical_gauge(100)
+        assert point.analytical_mbar == pytest.approx(gauge)
+        assert point.reference_sps_mbar == pytest.approx(context.reference_sps_mbar(gauge))
+        probabilities = point.probabilities
+        assert dialog.heatmap.references == [point.reference_sps_mbar]
+
+        def unavailable_reference(*_args):
+            raise ValueError("Analytischer Druck nicht berechenbar.")
+
+        monkeypatch.setattr(FeatureContext, "analytical_gauge", unavailable_reference)
+        dialog.search.click()
+        wait(lambda: dialog.worker is None)
+        assert dialog.grid.rowCount() == 1
+        point = dialog.grid.rows[0]
+        assert point.probabilities == probabilities
         assert point.analytical_mbar is None
         assert "Analytisch" not in point_summary(point)
         assert dialog.grid.data(dialog.grid.index(0, 3)) == "—"
@@ -1102,6 +1120,7 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
             scores = [row.selection_score for row in dialog.grid.rows]
             assert scores == sorted(scores, reverse=True)
             assert dialog.grid.rows[0].reference_sps_mbar is not None
+            assert dialog.heatmap.references == [dialog.grid.rows[0].reference_sps_mbar]
     finally:
         if dialog.worker is not None:
             wait(lambda: dialog.worker is None)

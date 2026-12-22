@@ -362,6 +362,13 @@ Overflip** für die gesamte Kampagne. Es zählen automatisch gültige und manuel
 bestätigte Versuche. Die QuickInfo je Feld zeigt auch offene und ausgeschlossene
 Versuche. Das Rasterfenster kann während der Datenprüfung geöffnet bleiben und
 übernimmt die geprüften Ergebnisse beim Aktualisieren der Tabelle.
+Der SPS-Druck steigt nach oben, die Impulsdauer nach rechts. Der ursprüngliche
+Kampagnenbereich lässt sich über die Von-/Bis-Felder erweitern. Mit
+**Referenz einpassen** wird der analytische SPS-Druck innerhalb der SPS-Grenzen
+in den Druckbereich einbezogen. **Aufnahmebereich** stellt das ursprüngliche
+Raster wieder her. Erweiterte Felder ohne Versuche zeigen einen Strich. Die
+pinkfarbene Referenzlinie lässt sich über das Häkchen **Analytischer SPS-Druck**
+ein- und ausblenden.
 Winkelkurve und Prüfvideo sind über den Frame-Regler
 gemeinsam durchsuchbar. Prüfentscheidungen werden mit einer Begründung gespeichert.
 Wiedereinschließen ist ebenfalls möglich. Ursprüngliche Messwerte
@@ -648,8 +655,10 @@ und Prozessmerkmale bleiben Eingaben. Für die geometrische Neuberechnung werden
 die archivierte STL, die Ausgangspose und die physische Düsenkonfiguration benötigt.
 Die Modelle unter **Physics-Informed Features** stehen zur Auswahl. Die Modelle
 unter **Residual Learning** brauchen den SPS-Referenzdruck und sind bei diesem
-Merkmalsatz deaktiviert. AutoTune bewertet das Raster mit einem so trainierten
-Modell ohne analytische Druckberechnung und zeigt in **Analytisch [mbar]** `—` an.
+Merkmalsatz deaktiviert. AutoTune bewertet das Raster anhand der gespeicherten
+Merkmalsdefinition. Der analytische Druck kann unabhängig davon für die Anzeige
+in **Analytisch [mbar]** und die Referenzlinie berechnet werden. Ist die Berechnung
+nicht möglich, erscheint `—`.
 
 ### Vergleich ML, Semi-PI und PI
 
@@ -692,6 +701,9 @@ das Ergebnis des analytischen Kippmodells und daraus abgeleitete Druckmerkmale
 bereit. Residual Learning nutzt den SPS-Referenzdruck für den physikalischen Prior.
 Die Merkmalsversionen ohne analytischen Druck deaktivieren die Residualmodelle.
 Der Offset ist in sämtlichen vier Vergleichsmerkmalsätzen enthalten.
+Bei ML und Semi-PI ist der analytische SPS-Druck im Empfehlungsdiagramm eine
+optionale Vergleichskurve. Die Eingaben des Modells entsprechen weiterhin der
+jeweiligen Merkmalsversion.
 
 #### Versuchsstand vom 22.12.2026
 

@@ -1,6 +1,8 @@
 """Bulk confirmation preserves manual decisions and raw records, across table filters."""
 
 import os
+from dataclasses import replace
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -9,10 +11,12 @@ from test_experiments import plan_assets as plan_assets
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from bibazu_autotune.engine import atomic_json
+from bibazu_autotune.pressure_reference_view import REFERENCE_COLOR
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton
 
-from bibazu_autotune_training.models import BAD_REVIEW_REASON, GOOD_REVIEW_REASON
+from bibazu_autotune_training.grid_overview import GridOverviewDialog
+from bibazu_autotune_training.models import BAD_REVIEW_REASON, GOOD_REVIEW_REASON, SweepRange
 from bibazu_autotune_training.review import ReviewPage
 from bibazu_autotune_training.storage import CampaignStore, read_json
 
@@ -108,15 +112,23 @@ def test_grid_overview_stays_open_during_review_and_updates_counts(review_case):
     assert dialog.isVisible()
     assert QApplication.activeModalWidget() is None
     grid = dialog.table.model()
-    assert grid.headerData(0, Qt.Orientation.Vertical) == "2000 mbar"
+    assert grid.headerData(0, Qt.Orientation.Vertical) == "2100 mbar"
     assert grid.headerData(1, Qt.Orientation.Horizontal) == "110 ms"
-    assert grid.data(grid.index(0, 0)) == "1/1/0"
-    assert grid.data(grid.index(0, 1)) == "0/1/0"
-    assert grid.data(grid.index(1, 0)) == "0/0/0"
-    assert "1 ausgeschlossen" in grid.data(grid.index(0, 1), Qt.ItemDataRole.ToolTipRole)
-    assert grid.data(grid.index(1, 1)) == "0/0/0"
-    assert "1 zu prüfen" in grid.data(grid.index(1, 1), Qt.ItemDataRole.ToolTipRole)
+    assert grid.data(grid.index(1, 0)) == "1/1/0"
+    assert grid.data(grid.index(1, 1)) == "0/1/0"
+    assert grid.data(grid.index(0, 0)) == "0/0/0"
+    assert "1 ausgeschlossen" in grid.data(grid.index(1, 1), Qt.ItemDataRole.ToolTipRole)
+    assert grid.data(grid.index(0, 1)) == "0/0/0"
+    assert "1 zu prüfen" in grid.data(grid.index(0, 1), Qt.ItemDataRole.ToolTipRole)
+    assert grid.references == [None, None]
+    assert "nicht verfügbar" in dialog.reference_legend.text()
+    assert not dialog.reference_legend.isEnabled()
 
+    dialog.bounds[1].setValue(2500)
+    dialog.bounds[2].setValue(90)
+    assert grid.pressures[-1] == 2500
+    assert grid.durations == [90, 100, 110]
+    assert grid.data(grid.index(0, 0)) == "—"
     page.filter.setCurrentText("Zu prüfen")
     actions = page.table.cellWidget(0, 8)
     overflip = next(
@@ -126,14 +138,133 @@ def test_grid_overview_stays_open_during_review_and_updates_counts(review_case):
     assert dialog.isVisible()
     assert page.table.rowCount() == 0
     grid = dialog.table.model()
-    assert grid.data(grid.index(1, 1)) == "0/0/1"
-    assert "0 zu prüfen" in grid.data(grid.index(1, 1), Qt.ItemDataRole.ToolTipRole)
+    assert grid.data(grid.index(4, 2)) == "0/0/1"
+    assert "0 zu prüfen" in grid.data(grid.index(4, 2), Qt.ItemDataRole.ToolTipRole)
+    assert grid.pressures[-1] == 2500
+    assert grid.durations[0] == 90
 
     dialog.close()
     assert not dialog.isVisible()
     page.grid_overview_button.click()
     assert page.grid_overview_dialog is dialog and dialog.isVisible()
+    assert dialog.table.model().pressures[-1] == 2500
+    dialog.reset_range_button.click()
+    assert dialog.table.model().pressures == [2000, 2100]
+    assert dialog.table.model().durations == [100, 110]
     assert not errors
+
+
+def test_grid_overview_shows_archived_and_scaled_reference(plan_assets, tmp_path, qt_application):
+    plan, _ = plan_assets
+    plan = replace(
+        plan,
+        additional_pressures_mbar=(2020,),
+        snapshot={
+            **plan.snapshot,
+            "configuration": {"pressure_scale_a": 2.0, "pressure_scale_b_pa": 1000},
+            "analytical_by_duration": {
+                "100": {"pressure": {"gauge_pa": 100000}, "sps_pressure": {"gauge_pa": 208000}},
+                "110": {"pressure": {"gauge_pa": 100000}},
+            },
+        },
+    )
+    dialog = GridOverviewDialog(SimpleNamespace(plan=plan, directory=tmp_path), [])
+    dialog.show()
+    try:
+        qt_application.processEvents()
+        table = dialog.table
+        grid = table.model()
+        assert grid.pressures == [2000, 2020, 2100]
+        assert grid.references == [2080, 2010]
+        header = grid.headerData(0, Qt.Orientation.Horizontal, Qt.ItemDataRole.ToolTipRole)
+        assert "1000.00 mbar Überdruck" in header
+        assert "2080.00 mbar" in header
+        assert "Analytischer SPS-Druck 2010.00 mbar" in grid.data(
+            grid.index(0, 1), Qt.ItemDataRole.ToolTipRole
+        )
+        first, second = [table.visualRect(grid.index(row, 0)).center() for row in (1, 0)]
+        x = first.x()
+        y = round(first.y() + (second.y() - first.y()) * 0.75)
+        image = table.viewport().grab().toImage()
+        assert any(
+            image.pixelColor(x + dx, y + dy) == REFERENCE_COLOR
+            for dx in range(-2, 3)
+            for dy in range(-2, 3)
+        )
+        dialog.reference_legend.setChecked(False)
+        image = table.viewport().grab().toImage()
+        assert all(
+            image.pixelColor(x + dx, y + dy) != REFERENCE_COLOR
+            for dx in range(-2, 3)
+            for dy in range(-2, 3)
+        )
+    finally:
+        dialog.close()
+
+
+def test_grid_overview_expands_reference_and_keeps_acquired_bounds(
+    plan_assets, tmp_path, qt_application
+):
+    plan, _ = plan_assets
+    plan = replace(
+        plan,
+        pulse=SweepRange(90, 100, 10),
+        snapshot={
+            **plan.snapshot,
+            "analytical_by_duration": {
+                "90": {"sps_pressure": {"gauge_pa": 240000}},
+                "100": {"sps_pressure": {"gauge_pa": 160000}},
+            },
+        },
+    )
+    dialog = GridOverviewDialog(SimpleNamespace(plan=plan, directory=tmp_path), [])
+    dialog.show()
+    try:
+        qt_application.processEvents()
+        grid = dialog.table.model()
+        assert grid.pressures == [2000, 2100]
+        assert grid.durations == [90, 100]
+        assert dialog.fit_reference_button.isEnabled()
+        dialog.fit_reference_button.click()
+        assert grid.pressures == list(range(1600, 2401, 100))
+        assert grid.references == [2400, 1600]
+        assert grid.data(grid.index(8, 1)) == "—"
+        assert "1600.00 mbar" in grid.data(grid.index(8, 1), Qt.ItemDataRole.ToolTipRole)
+        assert grid.data(grid.index(4, 0)) == "0/0/0"
+        assert not dialog.fit_reference_button.isEnabled()
+        dialog.bounds[1].setValue(6000)
+        assert grid.headerData(0, Qt.Orientation.Vertical) == "6000 mbar"
+        assert grid.headerData(grid.columnCount() - 1, Qt.Orientation.Horizontal) == "100 ms"
+        dialog.bounds[2].setValue(70)
+        assert grid.durations == [70, 80, 90, 100]
+        assert grid.references == [None, None, 2400, 1600]
+        dialog.reset_range_button.click()
+        assert grid.pressures == [2000, 2100]
+        assert grid.durations == [90, 100]
+        assert dialog.fit_reference_button.isEnabled()
+
+        dialog.bounds[1].setValue(6000)
+        other_plan = replace(
+            plan,
+            pressure=SweepRange(5000, 5100, 100),
+            snapshot={
+                **plan.snapshot,
+                "analytical_by_duration": {
+                    "90": {"sps_pressure": {"gauge_pa": 100000}},
+                    "100": {"sps_pressure": {"gauge_pa": 90000}},
+                },
+            },
+        )
+        dialog.update_grid(SimpleNamespace(plan=other_plan, directory=tmp_path / "other"), [])
+        grid = dialog.table.model()
+        assert grid.pressures == [5000, 5100]
+        dialog.fit_reference_button.click()
+        qt_application.processEvents()
+        assert grid.pressures[0] == 900
+        cell = dialog.table.visualRect(grid.index(grid.pressure_rows.index(1000), 0))
+        assert dialog.table.viewport().rect().contains(cell.center())
+    finally:
+        dialog.close()
 
 
 @pytest.mark.parametrize("decision", ["Flipped", "Ungültig"])
