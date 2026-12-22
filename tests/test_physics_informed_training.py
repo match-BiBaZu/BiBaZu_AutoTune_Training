@@ -12,6 +12,7 @@ from bibazu_autotune.analytical_model import AnalyticalModel, ModelConfiguration
 from bibazu_autotune.candidate_transfer import candidate_setup_offset, candidate_setup_parameters
 from bibazu_autotune.geometry import analyze_stl
 from bibazu_autotune.ml.artifacts import (
+    DATA_DRIVEN_FEATURES,
     DEEP_MLP_MODEL_KIND,
     FLIP_CLASSES,
     FLIP_MODEL_LABELS,
@@ -27,6 +28,7 @@ from bibazu_autotune.ml.artifacts import (
     RESIDUAL_MLP_MODEL_KIND,
     RESIDUAL_MODEL_KINDS,
     RESIDUAL_RF_MODEL_KIND,
+    SEMI_PI_FEATURES,
     TRAINING_SNAPSHOT_FILENAME,
     load_model,
     read_metadata,
@@ -48,7 +50,11 @@ from bibazu_autotune.ml.features import (
     AXIS_RESIDUAL_VERSION,
     FEATURE_VERSION,
     FEATURES,
+    FIXED_SETUP_METHOD,
+    LEGACY_FIXED_SETUP_METHOD,
+    ML_GEOMETRY_FILL_VERSION,
     RESIDUAL_VERSION,
+    SEMI_PI_GEOMETRY_FILL_VERSION,
     FeatureContext,
     context_from_snapshot,
     feature_list,
@@ -69,6 +75,7 @@ from threadpoolctl import threadpool_limits
 from bibazu_autotune_training import model_validation
 from bibazu_autotune_training.model_validation import cross_validate_model, evaluate_external_model
 from bibazu_autotune_training.models import SweepRange
+from bibazu_autotune_training.physics_informed_features import ClassifierSpec
 from bibazu_autotune_training.physics_informed_features.archived_geometry import campaign_setup
 from bibazu_autotune_training.physics_informed_features.dataset import read_campaigns
 from bibazu_autotune_training.physics_informed_features.gaussian_process import (
@@ -91,10 +98,20 @@ from bibazu_autotune_training.training_registry import CLASSIFIERS
 
 
 def campaign_for_part(
-    tmp_path, plan, index, metadata=None, *, outcomes=FLIP_CLASSES, pressure=None, config=None
+    tmp_path,
+    plan,
+    index,
+    metadata=None,
+    *,
+    outcomes=FLIP_CLASSES,
+    pressure=None,
+    config=None,
+    mesh_geometry=None,
 ):
     mesh = tmp_path / f"part-{index}.stl"
-    trimesh.creation.box(extents=[35 + 5 * index, 30, 20]).export(mesh)
+    if mesh_geometry is None:
+        mesh_geometry = trimesh.creation.box(extents=[35 + 5 * index, 30, 20])
+    mesh_geometry.export(mesh)
     analysis = analyze_stl(mesh, density=1200)
     digest = analysis.sha256
     config = config or ModelConfiguration()
@@ -136,6 +153,38 @@ def campaign_for_part(
 def reconstructed_context(store, page):
     setup = campaign_setup(store, page.current_coefficients())
     return setup.feature_context(store.plan.parameters)
+
+
+def test_distance_weighting_method_is_preserved_in_ml_models(plan_assets, tmp_path):
+    plan, _ = plan_assets
+    stores = []
+    for index, length in enumerate((30, 35)):
+        geometry = trimesh.creation.extrude_triangulation(
+            [[0, 0], [20, 10], [0, 20]], [[0, 1, 2]], length
+        )
+        geometry.apply_transform(np.array([[0, 0, 1, 0], [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1]]))
+        stores.append(campaign_for_part(tmp_path, plan, index, mesh_geometry=geometry))
+    source, target = stores
+    coefficients = model_coefficients(ModelConfiguration())
+    data = read_campaigns([source.directory], coefficients=coefficients)
+    legacy = read_campaigns(
+        [source.directory],
+        coefficients={**coefficients, "cylinder_distance_loss_factor": 2.0},
+        setup_method=LEGACY_FIXED_SETUP_METHOD,
+    )
+    assert data.trial_ids == legacy.trial_ids
+    area_column = next(i for i, (name, _) in enumerate(FEATURES) if name == "area_eff_m2")
+    assert np.all(data.features[:, area_column] < legacy.features[:, area_column])
+    assert np.all(data.features[:, 2] > legacy.features[:, 2])
+    live = campaign_setup(source, coefficients).feature_context(source.plan.parameters)
+    for dataset, method in ((data, FIXED_SETUP_METHOD), (legacy, LEGACY_FIXED_SETUP_METHOD)):
+        artifact = train_and_save(dataset, method, tmp_path / "models")
+        model = load_model(artifact)
+        assert model.metadata["analytical_training"]["method"] == method
+        point = score_grid(model, live, GridRange(1000, 1000, 1), GridRange(100, 100, 1))[0]
+        assert point.analytical_mbar == pytest.approx(dataset.features[0, 2])
+        report = evaluate_external_model(artifact, [target.directory])
+        assert report["analytical_training"] == dataset.analytical_training
 
 
 @pytest.mark.parametrize(
@@ -614,22 +663,26 @@ def test_scaled_model_export_preserves_class_probabilities(
 
 
 @pytest.mark.parametrize(
-    "kind,old_alpha,new_alpha",
+    "kind,old_alpha,new_alpha,legacy_factory",
     [
-        (DEEP_MLP_MODEL_KIND, 0.1, 300.0),
-        (FOUR_LAYER_MLP_MODEL_KIND, 0.1, 300.0),
-        (ORDINAL_MLP_MODEL_KIND, 0.01, 0.03),
-        (RESIDUAL_MLP_MODEL_KIND, 0.001, 0.03),
+        (DEEP_MLP_MODEL_KIND, 0.1, 300.0, None),
+        (FOUR_LAYER_MLP_MODEL_KIND, 0.1, 300.0, create_four_layer_mlp),
+        (ORDINAL_MLP_MODEL_KIND, 0.01, 0.03, create_ordinal_mlp),
+        (RESIDUAL_MLP_MODEL_KIND, 0.001, 0.03, None),
     ],
 )
 def test_mlp_validation_preserves_saved_regularization(
-    plan_assets, tmp_path, monkeypatch, kind, old_alpha, new_alpha
+    plan_assets, tmp_path, monkeypatch, kind, old_alpha, new_alpha, legacy_factory
 ):
     plan, _ = plan_assets
     paths = [campaign_for_part(tmp_path, plan, index).directory for index in range(2)]
     residual = kind == RESIDUAL_MLP_MODEL_KIND
     data = read_campaigns(paths, AXIS_RESIDUAL_VERSION if residual else AXIS_FEATURE_VERSION)
-    spec = CLASSIFIERS[kind]
+    if legacy_factory is not None:
+        assert kind not in CLASSIFIERS
+        spec = ClassifierSpec(legacy_factory)
+    else:
+        spec = CLASSIFIERS[kind]
 
     def classifier(model):
         return model if residual else model[-1]
@@ -670,8 +723,6 @@ def test_mlp_validation_preserves_saved_regularization(
         GP_MODEL_KIND,
         RANDOM_FOREST_MODEL_KIND,
         DEEP_MLP_MODEL_KIND,
-        FOUR_LAYER_MLP_MODEL_KIND,
-        ORDINAL_MLP_MODEL_KIND,
         RESIDUAL_RF_MODEL_KIND,
     ),
 )
@@ -753,8 +804,23 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
 
 
 @pytest.mark.parametrize("model_kind", [GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND])
+@pytest.mark.parametrize(
+    "feature_version,expected_width,approach",
+    [
+        (AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION, 18, PHYSICS_INFORMED_FEATURES),
+        (ML_GEOMETRY_FILL_VERSION, 20, DATA_DRIVEN_FEATURES),
+        (SEMI_PI_GEOMETRY_FILL_VERSION, 26, SEMI_PI_FEATURES),
+    ],
+)
 def test_training_without_analytical_pressure(
-    training_window, plan_assets, tmp_path, monkeypatch, model_kind
+    training_window,
+    plan_assets,
+    tmp_path,
+    monkeypatch,
+    model_kind,
+    feature_version,
+    expected_width,
+    approach,
 ):
     window, wait, errors = training_window
     plan, _ = plan_assets
@@ -762,7 +828,11 @@ def test_training_without_analytical_pressure(
     paths = [source.directory for source in sources]
     page = window.training
     physics = read_campaigns(
-        paths, AXIS_GEOMETRY_FEATURE_VERSION, coefficients=page.current_coefficients()
+        paths, AXIS_GEOMETRY_FILL_VERSION, coefficients=page.current_coefficients()
+    )
+    assert read_campaigns(paths, feature_version).features.shape == (
+        len(physics.labels),
+        expected_width,
     )
     manifest_path = paths[0] / "campaign.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -777,9 +847,7 @@ def test_training_without_analytical_pressure(
     residual_options = [page.model_checkboxes[kind] for kind in RESIDUAL_MODEL_KINDS]
     for option in residual_options:
         option.setChecked(True)
-    page.feature_mode.setCurrentIndex(
-        page.feature_mode.findData(AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION)
-    )
+    page.feature_mode.setCurrentIndex(page.feature_mode.findData(feature_version))
     assert all(not option.isEnabled() and not option.isChecked() for option in residual_options)
     page.model_checkboxes[GP_MODEL_KIND].setChecked(model_kind == GP_MODEL_KIND)
     page.model_checkboxes[RANDOM_FOREST_MODEL_KIND].setChecked(
@@ -789,7 +857,8 @@ def test_training_without_analytical_pressure(
     page.inspect_button.click()
     wait(lambda: page.worker is None)
     data = page.dataset
-    assert data.feature_version == AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION
+    assert data.feature_version == feature_version
+    assert data.features.shape[1] == expected_width
     assert data.trial_ids == physics.trial_ids
     assert data.labels == physics.labels
     assert data.groups == physics.groups
@@ -809,6 +878,7 @@ def test_training_without_analytical_pressure(
     try:
         model = load_model(dialog.selected_model.path)
         assert model.feature_version == data.feature_version
+        assert model.metadata["model_approach"] == approach
         assert model.metadata["validation"]["by_angle"]["90"]["trials"] == len(data.labels)
         assert "analytical_gauge_mbar" not in {f["name"] for f in model.metadata["features"]}
         dialog.pressure[0].setValue(1000)
@@ -820,6 +890,15 @@ def test_training_without_analytical_pressure(
         assert dialog.grid.rowCount() == 1
         assert "Vorschlag" in dialog.status.text()
         point = dialog.grid.rows[0]
+        row = next(
+            i
+            for i, key in enumerate(data.trial_ids)
+            if key[0] == source.campaign_id and tuple(data.features[i, :2]) == (1000, 100)
+        )
+        np.testing.assert_allclose(
+            [point.probabilities[label] for label in model.classes],
+            model.probabilities(data.features[row : row + 1])[0],
+        )
         assert point.analytical_mbar is None
         assert "Analytisch" not in point_summary(point)
         assert dialog.grid.data(dialog.grid.index(0, 3)) == "—"
@@ -961,11 +1040,11 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
         GP_MODEL_KIND,
         RANDOM_FOREST_MODEL_KIND,
         DEEP_MLP_MODEL_KIND,
-        FOUR_LAYER_MLP_MODEL_KIND,
-        ORDINAL_MLP_MODEL_KIND,
     )
     assert set(page.model_checkboxes) == {*expected_kinds, *RESIDUAL_MODEL_KINDS}
-    assert ORDINAL_GP_MODEL_KIND not in page.model_checkboxes
+    assert {ORDINAL_GP_MODEL_KIND, FOUR_LAYER_MLP_MODEL_KIND, ORDINAL_MLP_MODEL_KIND}.isdisjoint(
+        page.model_checkboxes
+    )
     page.name.setText("Vergleich")
     for kind in expected_kinds:
         page.model_checkboxes[kind].setChecked(True)
@@ -1009,8 +1088,6 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
             assert FLIP_MODEL_LABELS[model_kind] in dialog.model_summary.text()
             if model_kind == DEEP_MLP_MODEL_KIND:
                 assert model.estimator.steps[-1][1].hidden_layer_sizes == (32, 16)
-            elif model_kind == FOUR_LAYER_MLP_MODEL_KIND:
-                assert model.estimator.steps[-1][1].hidden_layer_sizes == (32, 16, 8, 4)
             assert model.metadata["model_approach"] == PHYSICS_INFORMED_FEATURES
             assert model.feature_version == AXIS_GEOMETRY_FEATURE_VERSION
             assert model.classes == FLIP_CLASSES
@@ -1022,8 +1099,9 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
             assert dialog.grid.rowCount() == 3
             assert "Vorschlag" in dialog.status.text()
             assert set(dialog.grid.rows[0].probabilities) == set(FLIP_CLASSES)
-            probabilities = [row.flip_probability for row in dialog.grid.rows]
-            assert probabilities == sorted(probabilities, reverse=True)
+            scores = [row.selection_score for row in dialog.grid.rows]
+            assert scores == sorted(scores, reverse=True)
+            assert dialog.grid.rows[0].reference_sps_mbar is not None
     finally:
         if dialog.worker is not None:
             wait(lambda: dialog.worker is None)

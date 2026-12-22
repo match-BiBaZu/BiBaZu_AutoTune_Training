@@ -29,6 +29,7 @@ from bibazu_autotune.ml.features import (
     ANALYTICAL_TRAINING,
     BASE_VERSION_BY_RESIDUAL,
     FIXED_SETUP_METHOD,
+    LEGACY_FIXED_SETUP_METHOD,
     feature_list,
     target_angle_column,
 )
@@ -217,10 +218,13 @@ def evaluate_external_model(path, campaigns, progress=lambda _message: None):
     if analytical is None:
         data = read_campaigns(campaigns, model.feature_version)
     else:
-        if analytical.get("method") != FIXED_SETUP_METHOD:
+        if analytical.get("method") not in (FIXED_SETUP_METHOD, LEGACY_FIXED_SETUP_METHOD):
             raise ValueError("Unbekannte analytische Berechnungsgrundlage des ML-Modells.")
         data = read_campaigns(
-            campaigns, model.feature_version, coefficients=analytical["coefficients"]
+            campaigns,
+            model.feature_version,
+            coefficients=analytical["coefficients"],
+            setup_method=analytical["method"],
         )
     keep = np.asarray(
         [

@@ -567,19 +567,18 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    Markierte Einträge über **Auswahl entfernen** aus der Trainingsliste nehmen.
    Kampagnen verschiedener Bauteile ergeben einen gemeinsamen Datensatz.
 2. Unter **Merkmalsatz** Physik, Kippachse und Abmessungen, Physik, Kippachse,
-   Abmessungen und STL-Füllgrade, **Ohne analytischen Druck, mit Abmessungen · 18 Merkmale**
+   Abmessungen und STL-Füllgrade, **Ohne analytischen Druck, mit Abmessungen · 18 Merkmale**,
+   **Reines ML, Prozessparameter und STL-Geometrie · 20 Merkmale**,
+   **Semi-PI, mit physikalischen Eingangsgrößen · 26 Merkmale**
    oder **Physik und STL-Füllgrade als Paar trainieren** wählen.
    **Daten einlesen** zeigt die Klassen je Bauteil und die Ausschlussgründe.
    Das Training verwendet bestätigte SPS-Sollwerte und gültige automatische oder
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
    Maximaldrehung verwendbar. Simulierte Versuche werden ausgespart.
-3. Unter **Physics-Informed Features** Gaußprozess, Random Forest
-   oder eines der neuronalen Netzwerke auswählen. **MLP, 2 Schichten** hat 32 und 16 Neuronen.
-   **MLP, 4 Schichten** hat 32, 16, 8 und 4 Neuronen in den versteckten Schichten.
-   Beide normalen MLPs verwenden die L2-Regularisierung `alpha=300`.
-   **Ordinales MLP** lernt mit 16 Neuronen einen gemeinsamen Wert und nutzt gelernte
-   Schwellen sowie `alpha=0.03`, um die Wahrscheinlichkeiten der geordneten Klassen `not_flipped`,
-   `flipped` und `overflipped` zu bestimmen. Einen Modellnamen eingeben und
+3. Unter **Reines ML**, **Semi-PI Features** beziehungsweise **Physics-Informed Features**
+   Gaußprozess, Random Forest oder **MLP, 2 Schichten** auswählen. Das MLP hat 32 und
+   16 Neuronen in den versteckten Schichten und verwendet Tanh, L-BFGS,
+   Standardisierung und L2-Regularisierung `alpha=300`. Einen Modellnamen eingeben und
    **Trainieren und speichern** starten. Pro Modell und Merkmalsatz läuft ein Fit
    auf allen verwendbaren Versuchen. Mehrere ausgewählte Modelle können parallel
    trainieren.
@@ -637,6 +636,11 @@ Versuchsarchiv bleibt als Dokumentation erhalten.
 Für die Neuberechnung gilt fest die beim Versuch archivierte Materialdichte der
 jeweiligen Kampagne. Die Modellkoeffizienten und verwendeten Materialdichten
 werden mit dem trainierten Modell gespeichert.
+Die analytische Berechnungsgrundlage berücksichtigt die lokalen STL-Oberflächenabstände
+auch an geneigten und zurückliegenden Flächen. Mit **Daten einlesen** wird die
+wirksame Strahlfläche mit dem aktuellen Abwertungsfaktor neu berechnet. Beim Laden
+exportierter Modelle verwendet die Anwendung die beim Training gespeicherte Berechnungsgrundlage,
+einschließlich der früher auf Zylindermäntel beschränkten Abstandsgewichtung.
 
 **Ohne analytischen Druck, mit Abmessungen · 18 Merkmale** (`physics-no-analytical-pressure-axis-v2`)
 lässt den analytischen Überdruck und die relativen Druckmerkmale weg. SPS-Solldruck, Impulsdauer sowie Geometrie-
@@ -646,6 +650,87 @@ Die Modelle unter **Physics-Informed Features** stehen zur Auswahl. Die Modelle
 unter **Residual Learning** brauchen den SPS-Referenzdruck und sind bei diesem
 Merkmalsatz deaktiviert. AutoTune bewertet das Raster mit einem so trainierten
 Modell ohne analytische Druckberechnung und zeigt in **Analytisch [mbar]** `—` an.
+
+### Vergleich ML, Semi-PI und PI
+
+Die drei regulären Klassifikatoren verwenden für diesen Vergleich die folgenden
+aufeinander aufbauenden Merkmalsätze. Die Gruppierung ist eine semantische
+Zuordnung. Die Reihenfolge im exportierten Modell bestimmt die Merkmalsversion.
+
+| Gruppe | Merkmal (Spaltenname) | Einheit | Anzahl |
+|---|---|---|---:|
+| ML | SPS-Druck (`pressure_mbar`) | mbar SPS | 1 |
+| ML | Impulsdauer (`pulse_duration_ms`) | ms | 1 |
+| ML | Offset (`offset_mm`) | mm | 1 |
+| ML | Bandgeschwindigkeit (`conveyor_speed_mm_per_sec`) | mm/s | 1 |
+| ML | Verzögerung (`delay_ms`) | ms | 1 |
+| ML | Zielwinkel (`target_angle_deg`) | ° | 1 |
+| ML | Kippachse X, Y, Z (`rotation_axis_x`, `rotation_axis_y`, `rotation_axis_z`) | binär | 3 |
+| ML | Abmessungen (`length_mm`, `width_mm`, `height_mm`) | mm | 3 |
+| ML | STL-Füllgrade (`fill_h0_q0_l0` bis `fill_h1_q1_l1`) | 1 | 8 |
+| zusätzlich Semi-PI | Masse (`mass_kg`) | kg | 1 |
+| zusätzlich Semi-PI | Trägheitsmoment um die Kippachse (`inertia_axis_kg_m2`) | kg m² | 1 |
+| zusätzlich Semi-PI | Schwerpunkt-Höhenzunahme (`delta_h_m`) | m | 1 |
+| zusätzlich Semi-PI | Wirksamer Hebelarm (`lever_arm_m`) | m | 1 |
+| zusätzlich Semi-PI | Wirksame Strahlfläche (`area_eff_m2`) | m² | 1 |
+| zusätzlich Semi-PI | Kippkantenlänge (`tipping_edge_length_mm`) | mm | 1 |
+| zusätzlich PI | Analytischer Überdruck (`analytical_gauge_mbar`) | mbar Überdruck | 1 |
+| zusätzlich PI | SPS-Druck minus SPS-Referenzdruck (`pressure_difference_mbar`) | mbar SPS | 1 |
+| zusätzlich PI | SPS-Druck geteilt durch SPS-Referenzdruck (`pressure_ratio`) | 1 | 1 |
+| zusätzlich Residual PI | SPS-Referenzdruck (`reference_sps_mbar`) | mbar SPS | 1 |
+
+| Merkmalsatz | Version | Anzahl |
+|---|---|---:|
+| Reines ML | `ml-fill-2x2x2-axis-v1` | 20 |
+| Semi-PI | `semi-pi-fill-2x2x2-axis-v1` | 26 |
+| PI | `physics-fill-2x2x2-axis-v3` | 29 |
+| Residual PI | `residual-fill-2x2x2-axis-v3` | 30 |
+
+Semi-PI stellt dem Modell physikalische Eingangsgrößen zur Verfügung, sodass es
+den Zusammenhang mit dem Flip-Ergebnis selbst lernen kann. PI stellt zusätzlich
+das Ergebnis des analytischen Kippmodells und daraus abgeleitete Druckmerkmale
+bereit. Residual Learning nutzt den SPS-Referenzdruck für den physikalischen Prior.
+Die Merkmalsversionen ohne analytischen Druck deaktivieren die Residualmodelle.
+Der Offset ist in sämtlichen vier Vergleichsmerkmalsätzen enthalten.
+
+#### Versuchsstand vom 22.12.2026
+
+Bei 7.698 Versuchen aus 35 Kampagnen an neun Bauteilen wurden alle fünf früheren
+regulären Modelltypen mit ML, Semi-PI und PI trainiert. Für zwölf Varianten liegt
+die vollständige Kreuzvalidierung mit fünf identischen Bauteilgruppen vor.
+Die GP-Kreuzvalidierung wurde während der Aufnahme weiterer Daten nach je einer
+Validierungsgruppe für ML und Semi-PI beendet.
+
+| Modell | Flip-Brier ML | Semi-PI | PI | Log Loss ML | Semi-PI | PI |
+|---|---:|---:|---:|---:|---:|---:|
+| Random Forest | 0,17876 | 0,16516 | **0,14575** | 0,66698 | 0,61888 | **0,57992** |
+| MLP 2 Layer | 0,17308 | 0,17581 | 0,17123 | 0,81245 | 0,82278 | 0,82265 |
+| MLP 4 Layer | 0,17723 | 0,17979 | 0,17769 | 0,78460 | 0,79860 | 0,79719 |
+| Ordinales MLP | 0,17240 | 0,17795 | 0,17715 | 0,79666 | 0,80082 | 0,81446 |
+
+Der Random Forest profitiert am stärksten von PI und erreicht damit 73,30 %
+Accuracy (ML 66,69 %). Das Vier-Schichten-MLP erreicht bei allen drei Merkmalsätzen
+einen höheren Flip-Brier-Score und eine niedrigere Accuracy als das Zwei-Schichten-MLP.
+Das ordinale MLP erreicht bei PI einen höheren Flip-Brier-Score als das normale MLP,
+bei leicht günstigerem Log Loss und höherer Accuracy. Das gewählte Hauptkriterium
+ist der Brier-Score der Flipwahrscheinlichkeit. Die Entscheidung für künftige
+Vergleiche beschränkt die regulären Trainingsmodelle auf Gaußprozess, Random Forest
+und das MLP mit zwei Schichten. Residual Learning bleibt als eigenständiger Ansatz
+verfügbar. Die bisher exportierten Vier-Schichten- und ordinalen MLP-Modelle
+werden im Modellkatalog ausgeblendet und die Artefakte bleiben auf dem Datenträger.
+
+Ein zusätzliches Trägheitsmoment um die Schwerpunktachse verschlechterte den Log Loss
+in 13 von 14 gepaarten Nicht-GP-Versuchen (Korrelation mit dem Kippachsenträgheitsmoment
+0,999727). Es gehört daher zu keinem der Vergleichsmerkmalsätze.
+Bei der zusätzlichen MLP-Untersuchung wurden Netzbreiten bis 256/128 Neuronen,
+L2-Regularisierung von 0,1 bis 1.000, logarithmische Vortransformation, Tanh/ReLU und
+L-BFGS/Adam getestet. Die beste explorative PI-Konfiguration nach Flip-Brier-Score
+war 32/16, Alpha 300, Tanh und L-BFGS mit logarithmischer Vortransformation
+(Brier 0,16873, Log Loss 0,81379). ReLU mit derselben Skalierung erreichte den
+geringsten Log Loss dieser Zwei-Schichten-PI-Versuchsreihe (0,80828). Das reguläre
+MLP verwendet die zuvor trainierte Standardisierung. Die explorativen Ergebnisse
+beruhen auf denselben fünf Validierungsgruppen und werden mit weiteren Daten
+erneut geprüft.
 
 `physics-fill-2x2x2-axis-v3` ergänzt den Merkmalsatz um acht Materialanteile der vollständigen STL in ihrer
 Ausgangspose an. Die eng umschließende Box wird entlang Höhe (H), Querrichtung (Q)

@@ -5,6 +5,7 @@ from pathlib import Path
 from time import perf_counter
 
 from bibazu_autotune.ml.artifacts import (
+    DATA_DRIVEN_FEATURES_LABEL,
     FLIP_CLASSES,
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
@@ -12,6 +13,7 @@ from bibazu_autotune.ml.artifacts import (
     RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_LEARNING_LABEL,
     RESIDUAL_MODEL_KINDS,
+    SEMI_PI_FEATURES_LABEL,
     model_directory,
 )
 from bibazu_autotune.ml.features import (
@@ -19,9 +21,11 @@ from bibazu_autotune.ml.features import (
     AXIS_GEOMETRY_FILL_VERSION,
     AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
     GEOMETRY_VERSIONS,
+    ML_GEOMETRY_FILL_VERSION,
     NO_ANALYTICAL_PRESSURE_VERSIONS,
     RELATIVE_PRESSURE_VERSIONS,
     RESIDUAL_VERSION_BY_BASE,
+    SEMI_PI_GEOMETRY_FILL_VERSION,
     feature_list,
     model_coefficients,
 )
@@ -134,6 +138,8 @@ class TrainingPage(QWidget):
                 AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
             ),
             ("Physik, Kippachse, Abmessungen und STL-Füllgrade", AXIS_GEOMETRY_FILL_VERSION),
+            ("Reines ML, Prozessparameter und STL-Geometrie", ML_GEOMETRY_FILL_VERSION),
+            ("Semi-PI, mit physikalischen Eingangsgrößen", SEMI_PI_GEOMETRY_FILL_VERSION),
         ):
             self.feature_mode.addItem(f"{label} · {len(feature_list(version))} Merkmale", version)
         self.feature_mode.addItem("Physik und STL-Füllgrade als Paar trainieren", "paired")
@@ -148,7 +154,8 @@ class TrainingPage(QWidget):
             self.model_checkboxes[model_kind] = choice
             model_options.addWidget(choice, row, column)
         model_options.setColumnStretch(3, 1)
-        form.addRow(PHYSICS_INFORMED_FEATURES_LABEL, model_options)
+        self.classifier_label = QLabel(PHYSICS_INFORMED_FEATURES_LABEL)
+        form.addRow(self.classifier_label, model_options)
         residual_options = QHBoxLayout()
         for kind, label in FLIP_MODEL_LABELS.items():
             if kind in RESIDUAL_MODEL_KINDS:
@@ -305,7 +312,14 @@ class TrainingPage(QWidget):
 
     def update_controls(self):
         busy = self.worker is not None or self.validation_busy
-        supports_residual = self.feature_mode.currentData() not in NO_ANALYTICAL_PRESSURE_VERSIONS
+        mode = self.feature_mode.currentData()
+        supports_residual = mode not in NO_ANALYTICAL_PRESSURE_VERSIONS
+        self.classifier_label.setText(
+            {
+                ML_GEOMETRY_FILL_VERSION: DATA_DRIVEN_FEATURES_LABEL,
+                SEMI_PI_GEOMETRY_FILL_VERSION: SEMI_PI_FEATURES_LABEL,
+            }.get(mode, PHYSICS_INFORMED_FEATURES_LABEL)
+        )
         for kind, checkbox in self.model_checkboxes.items():
             supported = supports_residual or kind not in RESIDUAL_MODEL_KINDS
             if not supported and checkbox.isChecked():
@@ -447,7 +461,9 @@ class TrainingPage(QWidget):
         ]
         if data.feature_version in RELATIVE_PRESSURE_VERSIONS:
             lines.append("Druckdifferenz und Druckverhältnis zur SPS-Referenz sind enthalten.")
-        if data.feature_version in GEOMETRY_VERSIONS:
+        if data.feature_version == ML_GEOMETRY_FILL_VERSION:
+            lines.append("Länge, Breite, Höhe und STL-Füllgrade sind enthalten.")
+        elif data.feature_version in GEOMETRY_VERSIONS:
             lines.append("Länge, Breite, Höhe und Kippkantenlänge sind enthalten.")
         for part, info in data.by_part.items():
             summary = " · ".join(f"{label}: {info['counts'][label]}" for label in FLIP_CLASSES)

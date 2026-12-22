@@ -17,6 +17,7 @@ from bibazu_autotune.analytical_model import (
 )
 from bibazu_autotune.geometry import MeshAnalysis, analyze_stl, material_properties
 from bibazu_autotune.ml.features import (
+    FIXED_SETUP_METHOD,
     context_for_fixed_setup,
     finite_number,
     geometry_features,
@@ -39,9 +40,15 @@ class ArchivedSetup:
     mount: NozzleMount
     configuration: ModelConfiguration
 
-    def feature_context(self, parameters):
+    def feature_context(self, parameters, *, setup_method=FIXED_SETUP_METHOD):
         return context_for_fixed_setup(
-            self.analysis, self.source, self.turn, self.mount, self.configuration, parameters
+            self.analysis,
+            self.source,
+            self.turn,
+            self.mount,
+            self.configuration,
+            parameters,
+            setup_method=setup_method,
         )
 
     def geometry_values(self):

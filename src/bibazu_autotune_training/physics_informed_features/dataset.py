@@ -12,13 +12,17 @@ from bibazu_autotune.ml.artifacts import FLIP_CLASSES
 from bibazu_autotune.ml.features import (
     AXIS_FEATURE_VERSION,
     AXIS_VERSIONS,
-    BASE_VERSION_BY_FILL,
     BASE_VERSION_BY_RESIDUAL,
+    FILL_BASE_VERSIONS,
     FIXED_SETUP_METHOD,
     GEOMETRY_VERSIONS,
+    LEGACY_FIXED_SETUP_METHOD,
+    ML_GEOMETRY_FILL_VERSION,
     NO_ANALYTICAL_PRESSURE_VERSIONS,
     RELATIVE_PRESSURE_VERSIONS,
+    SEMI_PI_GEOMETRY_FILL_VERSION,
     context_from_snapshot,
+    feature_indices,
     feature_list,
     relative_pressure_values,
     with_model_coefficients,
@@ -84,10 +88,18 @@ def trial_label(record, annotation):
     return None, "Keine gültige Flipklasse"
 
 
-def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=None):
+def read_campaigns(
+    paths,
+    feature_version=AXIS_FEATURE_VERSION,
+    *,
+    coefficients=None,
+    setup_method=FIXED_SETUP_METHOD,
+):
     """Rebuild the dataset using supplied model coefficients, or read legacy snapshot features."""
     recompute = coefficients is not None
     if recompute:
+        if setup_method not in (FIXED_SETUP_METHOD, LEGACY_FIXED_SETUP_METHOD):
+            raise ValueError("Unbekannte analytische Berechnungsgrundlage des ML-Modells.")
         coefficients = dict(coefficients)
         with_model_coefficients(ModelConfiguration(), coefficients)
     width = len(feature_list(feature_version))
@@ -97,8 +109,13 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
     with_relative = feature_version in RELATIVE_PRESSURE_VERSIONS
     needs_reference = residual or with_relative
     base_version = BASE_VERSION_BY_RESIDUAL.get(feature_version, feature_version)
-    with_fills = base_version in BASE_VERSION_BY_FILL
+    with_fills = base_version in FILL_BASE_VERSIONS
     with_geometry = feature_version in GEOMETRY_VERSIONS
+    ml_columns = (
+        feature_indices(SEMI_PI_GEOMETRY_FILL_VERSION, feature_version)
+        if feature_version == ML_GEOMETRY_FILL_VERSION
+        else None
+    )
     rows, labels, groups = [], [], []
     trial_ids, geometry_exclusions, scaling_defaults = [], [], []
     offset_training_setups = []
@@ -190,7 +207,9 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
                     if setup_error is not None:
                         raise ValueError(setup_error)
                     if setup_key not in contexts:
-                        contexts[setup_key] = setup.feature_context(requested)
+                        contexts[setup_key] = setup.feature_context(
+                            requested, setup_method=setup_method
+                        )
                 elif setup_key not in contexts:
                     contexts[setup_key] = context_from_snapshot(
                         snapshot,
@@ -232,11 +251,14 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
             if with_fills:
                 if fills is None and geometry_error is None:
                     try:
-                        fills = (
-                            context.fill_values()
-                            if recompute
-                            else campaign_fills(store, context.configuration)
-                        )
+                        if recompute:
+                            fills = context.fill_values()
+                        else:
+                            configuration = context.configuration
+                            if configuration is None:
+                                setup = setup or campaign_setup(store)
+                                configuration = setup.configuration
+                            fills = campaign_fills(store, configuration)
                     except (
                         OSError,
                         ValueError,
@@ -248,11 +270,11 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
                         geometry_error = f"Geometrie unvollständig: {exc}"
             if with_geometry and geometry is None and geometry_error is None:
                 try:
-                    geometry = (
-                        context.geometry_values()
-                        if recompute
-                        else campaign_setup(store).geometry_values()
-                    )
+                    if recompute:
+                        geometry = context.geometry_values()
+                    else:
+                        setup = setup or campaign_setup(store)
+                        geometry = setup.geometry_values()
                 except (
                     OSError,
                     ValueError,
@@ -268,13 +290,14 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
                 exclusions[geometry_error] += 1
                 geometry_exclusions.append((store.campaign_id, record["trial_id"], geometry_error))
                 continue
-            rows.append(
+            row = (
                 row
                 + (fills if with_fills else ())
                 + relative
                 + (geometry if with_geometry else ())
                 + ((reference,) if residual else ())
             )
+            rows.append(tuple(row[i] for i in ml_columns) if ml_columns is not None else row)
             trial_ids.append((store.campaign_id, record["trial_id"]))
             labels.append(label)
             groups.append(part)
@@ -318,7 +341,7 @@ def read_campaigns(paths, feature_version=AXIS_FEATURE_VERSION, *, coefficients=
         tuple(scaling_defaults),
         tuple(offset_training_setups),
         {
-            "method": FIXED_SETUP_METHOD,
+            "method": setup_method,
             "coefficients": coefficients,
         }
         if recompute

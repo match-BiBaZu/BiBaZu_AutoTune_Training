@@ -6,10 +6,12 @@ def create_deep_mlp():
 
 
 def create_four_layer_mlp():
+    """Recreate the retired four-layer MLP for historical comparisons."""
     return _create_mlp((32, 16, 8, 4), alpha=300.0, max_iter=1500)
 
 
 def create_ordinal_mlp():
+    """Recreate the retired ordinal MLP for historical comparisons."""
     from bibazu_autotune.ml.ordinal_mlp import OrdinalMLPClassifier
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler

@@ -5,14 +5,12 @@ from dataclasses import dataclass
 
 from bibazu_autotune.ml.artifacts import (
     DEEP_MLP_MODEL_KIND,
-    FOUR_LAYER_MLP_MODEL_KIND,
     GP_MODEL_KIND,
-    ORDINAL_MLP_MODEL_KIND,
     RANDOM_FOREST_MODEL_KIND,
 )
 
 from .gaussian_process import MAX_GP_TRIALS, create_gp
-from .neural_network import create_deep_mlp, create_four_layer_mlp, create_ordinal_mlp
+from .neural_network import create_deep_mlp
 from .random_forest import create_random_forest
 
 
@@ -26,6 +24,4 @@ CLASSIFIERS = {
     GP_MODEL_KIND: ClassifierSpec(create_gp, max_trials=MAX_GP_TRIALS),
     RANDOM_FOREST_MODEL_KIND: ClassifierSpec(create_random_forest),
     DEEP_MLP_MODEL_KIND: ClassifierSpec(create_deep_mlp),
-    FOUR_LAYER_MLP_MODEL_KIND: ClassifierSpec(create_four_layer_mlp),
-    ORDINAL_MLP_MODEL_KIND: ClassifierSpec(create_ordinal_mlp),
 }
