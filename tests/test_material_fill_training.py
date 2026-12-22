@@ -22,6 +22,7 @@ from bibazu_autotune.ml.artifacts import (
     RESIDUAL_MODEL_KINDS,
     RESIDUAL_RF_MODEL_KIND,
     load_model,
+    model_directory,
 )
 from bibazu_autotune.ml.features import (
     AXIS_GEOMETRY_FEATURE_VERSION,
@@ -41,6 +42,7 @@ from test_physics_informed_training import save_example
 from bibazu_autotune_training.models import SweepRange
 from bibazu_autotune_training.physics_informed_features.dataset import read_campaigns
 from bibazu_autotune_training.storage import CampaignStore
+from bibazu_autotune_training.training_jobs import run_paired_training
 
 
 def campaign(root, template, name, size=1, corner=False, angle=180, physical=False):
@@ -230,7 +232,7 @@ def test_reconstruct_archived_sources(tmp_path, plan_assets, evidence):
         RESIDUAL_RF_MODEL_KIND,
     ],
 )
-def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, model_kind):
+def test_saved_paired_models_and_gui_grid(training_window, plan_assets, tmp_path, model_kind):
     window, wait, errors = training_window
     plan, _ = plan_assets
     boxes = [campaign(tmp_path, plan, f"Box{i}", size=i + 1, physical=True)[0] for i in range(3)]
@@ -240,7 +242,8 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
     base = read_campaigns(paths)
     assert len(base.labels) == 24
     page = window.training
-    page.feature_mode.setCurrentIndex(page.feature_mode.findData("paired"))
+    assert page.feature_mode.findData("paired") == -1
+    assert page.feature_mode.currentData() == AXIS_GEOMETRY_FILL_VERSION
     page.model_checkboxes[GP_MODEL_KIND].setChecked(False)
     page.model_checkboxes[model_kind].setChecked(True)
     page.add_campaigns(paths)
@@ -248,8 +251,11 @@ def test_paired_training_and_gui_grid(training_window, plan_assets, tmp_path, mo
     wait(lambda: page.worker is None)
     assert len(page.dataset.trial_ids) == 18
     assert missing.trials()[0]["trial_id"] in page.report.toPlainText()
-    page.train_button.click()
-    wait(lambda: page.worker is None, timeout=60)
+    results = run_paired_training(
+        page.dataset, {model_kind: "Historischer Vergleich"}, model_directory(), lambda _: None
+    )
+    assert all(result.path is not None for result in results)
+    window.validation.refresh_models([result.path for result in results])
     window.validation.references.setChecked(
         model_kind in (RESIDUAL_GP_MODEL_KIND, RESIDUAL_RF_MODEL_KIND)
     )

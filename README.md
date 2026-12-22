@@ -3,8 +3,8 @@
 Eigenständige Desktop-Anwendung für Datenerfassung, Datenprüfung und das Training
 von Gaußprozess, Random Forest und einem MLP mit zwei versteckten Schichten
 für zwei oder drei Flipklassen. Für die regulären Klassifikatoren stehen
-**Reines ML (20 Merkmale)**, **Semi-PI (26 Merkmale)** und **PI (29 Merkmale)**
-zum Vergleich zur Verfügung. Die drei entsprechenden Modelltypen für
+**Reines ML (20 Merkmale)**, **Semi-PI (26 Merkmale)** und **Voll-PI (29 Merkmale)**
+zum Vergleich zur Verfügung. Voll-PI ist der Standardmerkmalsatz. Die drei entsprechenden Modelltypen für
 **Residual Learning** verwenden zusätzlich den analytischen SPS-Referenzdruck.
 Die genaue [Merkmalsaufteilung und Versuchsauswertung](docs/experiments.md#vergleich-ml-semi-pi-und-pi)
 ist im Workflow dokumentiert.

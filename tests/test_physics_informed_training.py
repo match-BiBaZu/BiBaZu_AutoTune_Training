@@ -57,6 +57,7 @@ from bibazu_autotune.ml.features import (
     SEMI_PI_GEOMETRY_FILL_VERSION,
     FeatureContext,
     context_from_snapshot,
+    feature_indices,
     feature_list,
     model_coefficients,
     relative_pressure_values,
@@ -408,10 +409,11 @@ def test_recompute_uses_actual_setup_and_current_coefficients(
     page.inspect_button.click()
     wait(lambda: page.worker is None)
     shared = read_campaigns(
-        [store.directory], AXIS_GEOMETRY_FEATURE_VERSION, coefficients=coefficients
+        [store.directory], AXIS_GEOMETRY_FILL_VERSION, coefficients=coefficients
     )
     np.testing.assert_array_equal(page.dataset.features, shared.features)
-    np.testing.assert_array_equal(page.dataset.features[:, :-6], baseline.features)
+    columns = feature_indices(page.dataset.feature_version, baseline.feature_version)
+    np.testing.assert_array_equal(page.dataset.features[:, columns], baseline.features)
     page.train_button.click()
     wait(lambda: page.worker is None)
     metadata = read_metadata(window.validation.selected_models()[0])
@@ -772,9 +774,9 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
         model = load_model(dialog.selected_model.path)
         assert model.metadata["model_kind"] == model_kind
         assert model.feature_version == (
-            AXIS_RESIDUAL_GEOMETRY_VERSION
+            AXIS_RESIDUAL_GEOMETRY_FILL_VERSION
             if model_kind in RESIDUAL_MODEL_KINDS
-            else AXIS_GEOMETRY_FEATURE_VERSION
+            else AXIS_GEOMETRY_FILL_VERSION
         )
         assert model.classes == tuple(label for label in FLIP_CLASSES if label != missing)
         assert model.metadata["validation"]["status"] == "validated"
@@ -803,11 +805,35 @@ def test_training_page_exports_two_class_model_for_recommendation_dialog(
     assert not errors
 
 
+def test_legacy_no_analytical_pressure_model_remains_usable(plan_assets, tmp_path, monkeypatch):
+    plan, _ = plan_assets
+    source = campaign_for_part(tmp_path, plan, 0)
+    coefficients = model_coefficients(ModelConfiguration())
+    data = read_campaigns(
+        [source.directory],
+        AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
+        coefficients=coefficients,
+    )
+    assert data.features.shape[1] == 18
+    artifact = train_and_save(
+        data, "Älteres Modell", tmp_path / "models", model_kind=RANDOM_FOREST_MODEL_KIND
+    )
+    model = load_model(artifact)
+    context = campaign_setup(source, coefficients).feature_context(source.plan.parameters)
+
+    def unexpected_pressure_calculation(*_args):
+        raise AssertionError("Der historische Merkmalsatz enthält keinen analytischen Druck.")
+
+    monkeypatch.setattr(FeatureContext, "analytical_gauge", unexpected_pressure_calculation)
+    point = score_grid(model, context, GridRange(1000, 1000, 1), GridRange(100, 100, 1))[0]
+    assert point.analytical_mbar is None
+    assert sum(point.probabilities.values()) == pytest.approx(1)
+
+
 @pytest.mark.parametrize("model_kind", [GP_MODEL_KIND, RANDOM_FOREST_MODEL_KIND])
 @pytest.mark.parametrize(
     "feature_version,expected_width,approach",
     [
-        (AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION, 18, PHYSICS_INFORMED_FEATURES),
         (ML_GEOMETRY_FILL_VERSION, 20, DATA_DRIVEN_FEATURES),
         (SEMI_PI_GEOMETRY_FILL_VERSION, 26, SEMI_PI_FEATURES),
     ],
@@ -1052,6 +1078,12 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
     sources = [campaign_for_part(tmp_path, plan, i) for i in range(3)]
     target = campaign_for_part(tmp_path, plan, 3)
     page = window.training
+    assert [page.feature_mode.itemData(i) for i in range(page.feature_mode.count())] == [
+        ML_GEOMETRY_FILL_VERSION,
+        SEMI_PI_GEOMETRY_FILL_VERSION,
+        AXIS_GEOMETRY_FILL_VERSION,
+    ]
+    assert page.feature_mode.currentData() == AXIS_GEOMETRY_FILL_VERSION
     assert PHYSICS_INFORMED_FEATURES_LABEL in {label.text() for label in page.findChildren(QLabel)}
     assert page.selected_model_kinds() == (GP_MODEL_KIND,)
     expected_kinds = (
@@ -1107,7 +1139,7 @@ def test_training_page_exports_all_models_in_one_run(training_window, plan_asset
             if model_kind == DEEP_MLP_MODEL_KIND:
                 assert model.estimator.steps[-1][1].hidden_layer_sizes == (32, 16)
             assert model.metadata["model_approach"] == PHYSICS_INFORMED_FEATURES
-            assert model.feature_version == AXIS_GEOMETRY_FEATURE_VERSION
+            assert model.feature_version == AXIS_GEOMETRY_FILL_VERSION
             assert model.classes == FLIP_CLASSES
             assert model.metadata["name"].startswith("Vergleich · ")
             assert str(entry.path) in page.report.toPlainText()
@@ -1187,7 +1219,7 @@ def test_residual_training_compares_both_angles_on_shared_trials(
     page.add_campaigns([source.directory for source in sources])
     page.inspect_button.click()
     wait(lambda: page.worker is None)
-    assert page.dataset.feature_version == AXIS_RESIDUAL_GEOMETRY_VERSION
+    assert page.dataset.feature_version == AXIS_RESIDUAL_GEOMETRY_FILL_VERSION
     assert len(page.dataset.trial_ids) == 12
     assert overflow.campaign_id not in page.dataset.campaigns
     assert page.dataset.scaling_defaults == ()
@@ -1217,7 +1249,7 @@ def test_residual_training_compares_both_angles_on_shared_trials(
         mlp = models[RESIDUAL_MLP_MODEL_KIND]
         assert mlp.metadata["prior_weight"] == mlp.estimator.prior_weight == 0.5
         assert mlp.metadata["comparison"] == residual.metadata["comparison"]
-        assert mlp.feature_version == AXIS_RESIDUAL_GEOMETRY_VERSION
+        assert mlp.feature_version == AXIS_RESIDUAL_GEOMETRY_FILL_VERSION
         np.testing.assert_allclose(mlp.probabilities(page.dataset.features).sum(axis=1), 1)
         comparison = residual.metadata["comparison"]
         assert len(residual.metadata["validation"]["test_parts_by_fold"]) == 4

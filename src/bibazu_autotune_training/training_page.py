@@ -10,19 +10,15 @@ from bibazu_autotune.ml.artifacts import (
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
     PHYSICS_INFORMED_FEATURES_LABEL,
-    RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_LEARNING_LABEL,
     RESIDUAL_MODEL_KINDS,
     SEMI_PI_FEATURES_LABEL,
     model_directory,
 )
 from bibazu_autotune.ml.features import (
-    AXIS_GEOMETRY_FEATURE_VERSION,
     AXIS_GEOMETRY_FILL_VERSION,
-    AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
-    GEOMETRY_VERSIONS,
+    BASE_VERSION_BY_RESIDUAL,
     ML_GEOMETRY_FILL_VERSION,
-    NO_ANALYTICAL_PRESSURE_VERSIONS,
     RELATIVE_PRESSURE_VERSIONS,
     RESIDUAL_VERSION_BY_BASE,
     SEMI_PI_GEOMETRY_FILL_VERSION,
@@ -56,7 +52,7 @@ from PyQt6.QtWidgets import (
 from .physics_informed_features import CLASSIFIERS
 from .physics_informed_features.dataset import read_campaigns
 from .physics_informed_features.training import validate_training_data
-from .training_jobs import run_paired_training, run_training_jobs, training_targets
+from .training_jobs import run_training_jobs, training_targets
 from .training_progress import TrainingUpdate, format_training_time
 
 
@@ -132,17 +128,12 @@ class TrainingPage(QWidget):
         form.addRow("Modellname", self.name)
         self.feature_mode = QComboBox()
         for label, version in (
-            ("Physik, Kippachse und Abmessungen", AXIS_GEOMETRY_FEATURE_VERSION),
-            (
-                "Ohne analytischen Druck, mit Abmessungen",
-                AXIS_GEOMETRY_NO_ANALYTICAL_PRESSURE_VERSION,
-            ),
-            ("Physik, Kippachse, Abmessungen und STL-Füllgrade", AXIS_GEOMETRY_FILL_VERSION),
-            ("Reines ML, Prozessparameter und STL-Geometrie", ML_GEOMETRY_FILL_VERSION),
-            ("Semi-PI, mit physikalischen Eingangsgrößen", SEMI_PI_GEOMETRY_FILL_VERSION),
+            ("Reines ML", ML_GEOMETRY_FILL_VERSION),
+            ("Semi-PI", SEMI_PI_GEOMETRY_FILL_VERSION),
+            ("Voll-PI", AXIS_GEOMETRY_FILL_VERSION),
         ):
             self.feature_mode.addItem(f"{label} · {len(feature_list(version))} Merkmale", version)
-        self.feature_mode.addItem("Physik und STL-Füllgrade als Paar trainieren", "paired")
+        self.feature_mode.setCurrentIndex(self.feature_mode.findData(AXIS_GEOMETRY_FILL_VERSION))
         form.addRow("Merkmalsatz", self.feature_mode)
         model_options = QGridLayout()
         self.model_checkboxes = {}
@@ -313,7 +304,7 @@ class TrainingPage(QWidget):
     def update_controls(self):
         busy = self.worker is not None or self.validation_busy
         mode = self.feature_mode.currentData()
-        supports_residual = mode not in NO_ANALYTICAL_PRESSURE_VERSIONS
+        supports_residual = mode == AXIS_GEOMETRY_FILL_VERSION
         self.classifier_label.setText(
             {
                 ML_GEOMETRY_FILL_VERSION: DATA_DRIVEN_FEATURES_LABEL,
@@ -362,14 +353,6 @@ class TrainingPage(QWidget):
         kinds = self.selected_model_kinds()
         if not kinds:
             return "Mindestens ein Modell auswählen."
-        if (
-            RANDOM_FOREST_MODEL_KIND in kinds
-            and self.dataset.feature_version in RESIDUAL_VERSION_BY_BASE
-            and self.dataset.feature_version not in RELATIVE_PRESSURE_VERSIONS
-        ):
-            return (
-                "Für den Random Forest den SPS-Referenzdruck mit einlesen. Daten erneut einlesen."
-            )
         try:
             validate_training_data(self.dataset, kinds)
         except ValueError as exc:
@@ -433,8 +416,7 @@ class TrainingPage(QWidget):
         self.dataset = None
         self.report.clear()
         self.status.setText("Lese Kampagnen und berechne Merkmale …")
-        mode = self.feature_mode.currentData()
-        version = AXIS_GEOMETRY_FILL_VERSION if mode == "paired" else mode
+        version = self.feature_mode.currentData()
         if version in RESIDUAL_VERSION_BY_BASE and RESIDUAL_MODEL_KINDS.intersection(
             self.selected_model_kinds()
         ):
@@ -461,10 +443,15 @@ class TrainingPage(QWidget):
         ]
         if data.feature_version in RELATIVE_PRESSURE_VERSIONS:
             lines.append("Druckdifferenz und Druckverhältnis zur SPS-Referenz sind enthalten.")
-        if data.feature_version == ML_GEOMETRY_FILL_VERSION:
-            lines.append("Länge, Breite, Höhe und STL-Füllgrade sind enthalten.")
-        elif data.feature_version in GEOMETRY_VERSIONS:
-            lines.append("Länge, Breite, Höhe und Kippkantenlänge sind enthalten.")
+        if data.feature_version in BASE_VERSION_BY_RESIDUAL:
+            lines.append(
+                f"SPS-Referenzdruck für Residual Learning ({data.features.shape[1]} Merkmale)."
+            )
+        lines.append("Länge, Breite, Höhe und STL-Füllgrade sind enthalten.")
+        if data.feature_version != ML_GEOMETRY_FILL_VERSION:
+            lines.append(
+                "Physikalische Eingangsgrößen einschließlich Kippkantenlänge sind enthalten."
+            )
         for part, info in data.by_part.items():
             summary = " · ".join(f"{label}: {info['counts'][label]}" for label in FLIP_CLASSES)
             lines.append(f"{info['name']} ({part[:8]}) · {summary}")
@@ -504,11 +491,9 @@ class TrainingPage(QWidget):
         directory = model_directory()
         labels = " und ".join(FLIP_MODEL_LABELS[kind] for kind in kinds)
         self.status.setText(f"Training startet für {labels} …")
-        paired = self.feature_mode.currentData() == "paired"
-        self.start_training_progress(dataset.feature_version, kinds, paired=paired)
-        run = run_paired_training if paired else run_training_jobs
+        self.start_training_progress(dataset.feature_version, kinds)
         self.start_worker(
-            lambda progress, model_progress: run(
+            lambda progress, model_progress: run_training_jobs(
                 dataset,
                 names,
                 directory,
@@ -519,8 +504,8 @@ class TrainingPage(QWidget):
             reports_models=True,
         )
 
-    def start_training_progress(self, version, kinds, *, paired):
-        targets = training_targets(version, kinds, paired=paired)
+    def start_training_progress(self, version, kinds):
+        targets = training_targets(version, kinds)
         self.training_rows = {key: row for row, key in enumerate(targets)}
         self.training_updates = {}
         self.training_table.setRowCount(len(targets))
@@ -528,8 +513,6 @@ class TrainingPage(QWidget):
         self.training_progress.setValue(0)
         for row, (kind, feature_version) in enumerate(targets):
             label = FLIP_MODEL_LABELS[kind]
-            if paired:
-                label += f" · {feature_version}"
             for column, value in enumerate((label, "Wartet", "—", "—")):
                 self.training_table.setItem(row, column, QTableWidgetItem(value))
             self.training_updates[kind, feature_version] = TrainingUpdate(
@@ -579,8 +562,6 @@ class TrainingPage(QWidget):
         saved = []
         for result in results:
             label = FLIP_MODEL_LABELS[result.model_kind]
-            if self.feature_mode.currentData() == "paired":
-                label += f" · {result.feature_version}"
             if result.path is None:
                 status = f"Fehler · {result.error}"
                 reports.append(f"{label}\n{status}")

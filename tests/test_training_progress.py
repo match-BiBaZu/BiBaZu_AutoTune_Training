@@ -192,7 +192,7 @@ def test_training_page_timer_stops_at_fit_end(qt_application, monkeypatch):
     monkeypatch.setattr(training_page, "perf_counter", lambda: clock[0])
     page = training_page.TrainingPage(lambda: None, lambda: "")
     try:
-        page.start_training_progress(AXIS_RESIDUAL_VERSION, [RESIDUAL_GP_MODEL_KIND], paired=False)
+        page.start_training_progress(AXIS_RESIDUAL_VERSION, [RESIDUAL_GP_MODEL_KIND])
         page.show_training_update(
             TrainingUpdate(
                 RESIDUAL_GP_MODEL_KIND,

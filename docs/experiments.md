@@ -573,11 +573,9 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    oder die unter **Daten prüfen** geöffnete Kampagne lassen sich ebenfalls hinzufügen.
    Markierte Einträge über **Auswahl entfernen** aus der Trainingsliste nehmen.
    Kampagnen verschiedener Bauteile ergeben einen gemeinsamen Datensatz.
-2. Unter **Merkmalsatz** Physik, Kippachse und Abmessungen, Physik, Kippachse,
-   Abmessungen und STL-Füllgrade, **Ohne analytischen Druck, mit Abmessungen · 18 Merkmale**,
-   **Reines ML, Prozessparameter und STL-Geometrie · 20 Merkmale**,
-   **Semi-PI, mit physikalischen Eingangsgrößen · 26 Merkmale**
-   oder **Physik und STL-Füllgrade als Paar trainieren** wählen.
+2. Unter **Merkmalsatz** zwischen **Reines ML · 20 Merkmale**,
+   **Semi-PI · 26 Merkmale** und **Voll-PI · 29 Merkmale** wählen.
+   Voll-PI ist die Standardauswahl. Alle drei Varianten enthalten die STL-Füllgrade.
    **Daten einlesen** zeigt die Klassen je Bauteil und die Ausschlussgründe.
    Das Training verwendet bestätigte SPS-Sollwerte und gültige automatische oder
    manuelle Flipklassen. Manuell geprüfte Klassen bleiben ohne End- und
@@ -621,8 +619,8 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    öffnen. Im Dialog Aufbau und Bandgeschwindigkeit wählen, das Modell auswählen
    und das gewünschte Raster bewerten.
 
-Alle Klassifikatoren unterstützen die beiden Merkmalsätze mit analytischem Druck.
-Zu den 21 Eingaben von `physics-axis-v3` gehören die SPS-Sollwerte, der
+Alle regulären Klassifikatoren unterstützen die drei aktuellen Merkmalsätze.
+Zu den Eingaben des vollständigen PI-Merkmalsatzes gehören die SPS-Sollwerte, der
 analytische Überdruck für die jeweilige Impulsdauer sowie Druckdifferenz und Druckverhältnis.
 Hinzu kommen Masse, Trägheitsmoment an der Kippkante, Hubhöhe, Hebelarm,
 wirksame Düsenfläche, Zielwinkel, Offset,
@@ -649,13 +647,11 @@ wirksame Strahlfläche mit dem aktuellen Abwertungsfaktor neu berechnet. Beim La
 exportierter Modelle verwendet die Anwendung die beim Training gespeicherte Berechnungsgrundlage,
 einschließlich der früher auf Zylindermäntel beschränkten Abstandsgewichtung.
 
-**Ohne analytischen Druck, mit Abmessungen · 18 Merkmale** (`physics-no-analytical-pressure-axis-v2`)
-lässt den analytischen Überdruck und die relativen Druckmerkmale weg. SPS-Solldruck, Impulsdauer sowie Geometrie-
-und Prozessmerkmale bleiben Eingaben. Für die geometrische Neuberechnung werden
-die archivierte STL, die Ausgangspose und die physische Düsenkonfiguration benötigt.
-Die Modelle unter **Physics-Informed Features** stehen zur Auswahl. Die Modelle
-unter **Residual Learning** brauchen den SPS-Referenzdruck und sind bei diesem
-Merkmalsatz deaktiviert. AutoTune bewertet das Raster anhand der gespeicherten
+Historische Modelle mit `physics-axis-v3` (21 Merkmale) und
+`physics-no-analytical-pressure-axis-v2` (18 Merkmale) verwenden die früheren
+PI- bzw. Semi-PI-Eingaben ohne STL-Füllgrade. Die früheren gepaarten
+Vergleichsexporte mit 21 und 29 Merkmalen bleiben auswertbar. AutoTune bewertet
+das Raster aller unterstützten Modelle anhand der gespeicherten
 Merkmalsdefinition. Der analytische Druck kann unabhängig davon für die Anzeige
 in **Analytisch [mbar]** und die Referenzlinie berechnet werden. Ist die Berechnung
 nicht möglich, erscheint `—`.
@@ -692,14 +688,14 @@ Zuordnung. Die Reihenfolge im exportierten Modell bestimmt die Merkmalsversion.
 |---|---|---:|
 | Reines ML | `ml-fill-2x2x2-axis-v1` | 20 |
 | Semi-PI | `semi-pi-fill-2x2x2-axis-v1` | 26 |
-| PI | `physics-fill-2x2x2-axis-v3` | 29 |
+| Voll-PI | `physics-fill-2x2x2-axis-v3` | 29 |
 | Residual PI | `residual-fill-2x2x2-axis-v3` | 30 |
 
 Semi-PI stellt dem Modell physikalische Eingangsgrößen zur Verfügung, sodass es
 den Zusammenhang mit dem Flip-Ergebnis selbst lernen kann. PI stellt zusätzlich
 das Ergebnis des analytischen Kippmodells und daraus abgeleitete Druckmerkmale
 bereit. Residual Learning nutzt den SPS-Referenzdruck für den physikalischen Prior.
-Die Merkmalsversionen ohne analytischen Druck deaktivieren die Residualmodelle.
+Residual Learning ist in der Trainingsauswahl bei Voll-PI verfügbar (30 Merkmale).
 Der Offset ist in sämtlichen vier Vergleichsmerkmalsätzen enthalten.
 Bei ML und Semi-PI ist der analytische SPS-Druck im Empfehlungsdiagramm eine
 optionale Vergleichskurve. Die Eingaben des Modells entsprechen weiterhin der
