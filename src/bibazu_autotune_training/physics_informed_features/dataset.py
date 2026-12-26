@@ -17,9 +17,10 @@ from bibazu_autotune.ml.features import (
     FIXED_SETUP_METHOD,
     GEOMETRY_VERSIONS,
     LEGACY_FIXED_SETUP_METHOD,
-    ML_GEOMETRY_FILL_VERSION,
+    ML_GEOMETRY_FILL_VERSIONS,
     NO_ANALYTICAL_PRESSURE_VERSIONS,
     RELATIVE_PRESSURE_VERSIONS,
+    ROBUST_FILL_BASE_VERSIONS,
     SEMI_PI_GEOMETRY_FILL_VERSION,
     context_from_snapshot,
     feature_indices,
@@ -110,10 +111,11 @@ def read_campaigns(
     needs_reference = residual or with_relative
     base_version = BASE_VERSION_BY_RESIDUAL.get(feature_version, feature_version)
     with_fills = base_version in FILL_BASE_VERSIONS
+    legacy_fills = base_version not in ROBUST_FILL_BASE_VERSIONS
     with_geometry = feature_version in GEOMETRY_VERSIONS
     ml_columns = (
         feature_indices(SEMI_PI_GEOMETRY_FILL_VERSION, feature_version)
-        if feature_version == ML_GEOMETRY_FILL_VERSION
+        if feature_version in ML_GEOMETRY_FILL_VERSIONS
         else None
     )
     rows, labels, groups = [], [], []
@@ -252,13 +254,13 @@ def read_campaigns(
                 if fills is None and geometry_error is None:
                     try:
                         if recompute:
-                            fills = context.fill_values()
+                            fills = context.fill_values(legacy=legacy_fills)
                         else:
                             configuration = context.configuration
                             if configuration is None:
                                 setup = setup or campaign_setup(store)
                                 configuration = setup.configuration
-                            fills = campaign_fills(store, configuration)
+                            fills = campaign_fills(store, configuration, legacy=legacy_fills)
                     except (
                         OSError,
                         ValueError,

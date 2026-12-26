@@ -235,11 +235,11 @@ def _source_and_turn(store, config, mount_axis, *, check_edge=True):
     return context["source_quaternion_xyzw"], turn
 
 
-def campaign_fills(store, config):
+def campaign_fills(store, config, *, legacy=False):
     analysis = _campaign_mesh(store)
     normal, mount_axis = _recorded_mount(store.plan)
     source, turn = _source_and_turn(store, config, mount_axis)
-    return material_fills(analysis, source, normal, turn)
+    return material_fills(analysis, source, normal, turn, legacy=legacy)
 
 
 def campaign_rotation_axis(store):

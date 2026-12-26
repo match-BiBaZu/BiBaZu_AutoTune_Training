@@ -137,16 +137,16 @@ def test_archived_and_gui_cells_and_cache(tmp_path, plan_assets, monkeypatch):
     plan, _ = plan_assets
     store, live = campaign(tmp_path, plan, "Ecke", corner=True)
     monkeypatch.setattr(material_fill, "_cache", OrderedDict())
-    sample = material_fill._sample_box
+    sample = material_fill._sample_box_legacy
     calls = []
 
     def counted(vertices, faces):
         calls.append(len(faces))
         return sample(vertices, faces)
 
-    monkeypatch.setattr(material_fill, "_sample_box", counted)
+    monkeypatch.setattr(material_fill, "_sample_box_legacy", counted)
     data = read_campaigns([store.directory], FILL_VERSION)
-    values = live.fill_values()
+    values = live.fill_values(legacy=True)
     assert values == (1, 1, 1, 1, 1, 0.875, 1, 1)
     assert len(data.labels) == 6 and len(calls) == 1
     np.testing.assert_array_equal(data.features[:, 12:], np.tile(values, (6, 1)))
@@ -220,7 +220,7 @@ def test_reconstruct_archived_sources(tmp_path, plan_assets, evidence):
     path.write_text(json.dumps(manifest), encoding="utf-8")
     data = read_campaigns([store.directory], FILL_VERSION)
     assert not data.geometry_exclusions
-    assert tuple(data.features[0, 12:]) == live.fill_values()
+    assert tuple(data.features[0, 12:]) == live.fill_values(legacy=True)
 
 
 @pytest.mark.parametrize(
@@ -266,7 +266,9 @@ def test_saved_paired_models_and_gui_grid(training_window, plan_assets, tmp_path
 
     target, live = campaign(tmp_path, plan, "Ecke", corner=True, physical=True)
     archived = read_campaigns([target.directory], FILL_VERSION)
-    np.testing.assert_array_equal(archived.features[:, 12:], np.tile(live.fill_values(), (6, 1)))
+    np.testing.assert_array_equal(
+        archived.features[:, 12:], np.tile(live.fill_values(legacy=True), (6, 1))
+    )
     dialog = RecommendationDialog(live, target.plan.snapshot["mesh_sha256"], "Ecke", window)
     comparisons = []
     validations = []

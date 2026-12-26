@@ -686,10 +686,10 @@ Zuordnung. Die Reihenfolge im exportierten Modell bestimmt die Merkmalsversion.
 
 | Merkmalsatz | Version | Anzahl |
 |---|---|---:|
-| Reines ML | `ml-fill-2x2x2-axis-v1` | 20 |
-| Semi-PI | `semi-pi-fill-2x2x2-axis-v1` | 26 |
-| Voll-PI | `physics-fill-2x2x2-axis-v3` | 29 |
-| Residual PI | `residual-fill-2x2x2-axis-v3` | 30 |
+| Reines ML | `ml-fill-2x2x2-axis-v2` | 20 |
+| Semi-PI | `semi-pi-fill-2x2x2-axis-v2` | 26 |
+| Voll-PI | `physics-fill-2x2x2-axis-v4` | 29 |
+| Residual PI | `residual-fill-2x2x2-axis-v4` | 30 |
 
 Semi-PI stellt dem Modell physikalische Eingangsgrößen zur Verfügung, sodass es
 den Zusammenhang mit dem Flip-Ergebnis selbst lernen kann. PI stellt zusätzlich
@@ -740,13 +740,16 @@ MLP verwendet die zuvor trainierte Standardisierung. Die explorativen Ergebnisse
 beruhen auf denselben fünf Validierungsgruppen und werden mit weiteren Daten
 erneut geprüft.
 
-`physics-fill-2x2x2-axis-v3` ergänzt den Merkmalsatz um acht Materialanteile der vollständigen STL in ihrer
+`physics-fill-2x2x2-axis-v4` ergänzt den Merkmalsatz um acht Materialanteile der vollständigen STL in ihrer
 Ausgangspose an. Die eng umschließende Box wird entlang Höhe (H), Querrichtung (Q)
 und Kippkante (L) halbiert. H zeigt von der aktiven Bandfläche weg, L folgt dem
 vorzeichenbehafteten Drehbefehl und Q ergibt sich aus H × L. Jede Zelle enthält
 32³ der insgesamt 64³ Voxelmittelpunkte. Ihr Wert ist der Anteil der im Material
 liegenden Punkte. Die Spalten laufen von `fill_h0_q0_l0` bis `fill_h1_q1_l1`,
-mit L als schnellstem Index.
+mit L als schnellstem Index. Die korrigierten Merkmalsversionen verwenden dieselbe
+Voxelauflösung, berechnen Schnittpunkte gemeinsamer Dreieckskanten in einheitlicher
+Richtung und entfernen den STL-Ursprungsversatz vor der Rotation. Die früheren
+Füllgradversionen bleiben für gespeicherte Modelle verfügbar.
 
 Beim Einlesen am IPC rekonstruiert das Training die Füllgrade aus den archivierten
 Geometrie- und Prozessangaben. Bei 180° muss der Drehsinn aus dem Kandidaten oder
