@@ -604,16 +604,18 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    die Hälfte der Merkmale je Baumaufteilung.
    Am Referenzdruck liefert der Physik-Prior 50 % `not_flipped`,
    49 % `flipped` und 1 % `overflipped`. Die gelabelten Einzelversuche korrigieren
-   diese Ausgangswerte für die vollständige Zieldrehung. Für den
-   **Residual-Gaußprozess (OvR)** beträgt das Trainingslimit 10.000 Versuche.
-   Das **Residual-MLP (2 Schichten)** verwendet denselben Physik-Prior und lernt
-   mit 32 und 16 Neuronen und `alpha=0.03` Korrekturen pro Klasse. Dazu addiert es die gelernten
-   Korrekturen zu den mit 0,5 gewichteten logarithmierten Prior-Wahrscheinlichkeiten.
-   Softmax ergibt daraus die endgültigen Klassenwahrscheinlichkeiten.
-   Der **Residual Random Forest** verwendet 300 Regressionsbäume mit mindestens fünf
-   Versuchen pro Blatt und lernt die Abweichungen der beobachteten Klassen von den drei
-   Prior-Wahrscheinlichkeiten. Auch er nutzt die relative Druckinformation. Die korrigierten
-   Wahrscheinlichkeiten werden auf nichtnegative Werte mit Summe eins projiziert.
+   diese Ausgangswerte für die vollständige Zieldrehung. Der
+   **Residual-Gaußprozess (Regression)**, das **Residual-MLP (Regression)** und
+   der **Residual Random Forest** verwenden gemeinsam One-Hot minus Basisverteilung
+   als Regressionsziel. Die rekonstruierte Wahrscheinlichkeit wird euklidisch
+   auf den Wahrscheinlichkeitssimplex projiziert. Der GPR verwendet einen
+   gemeinsamen RBF-Kernel mit Beobachtungsrauschen, das MLP ein Netz mit 32 und
+   16 Neuronen und `alpha=10`, der RF 300 Regressionsbäume mit mindestens fünf
+   Versuchen pro Blatt. Die GP-Grenze von 10.000 Versuchen gilt auch für den GPR.
+   Unter **Weitere Residual-Ansätze** bleiben der **Residual-Gaußprozess (Probit OvR)**
+   und das **Residual-MLP (Logit)** mit ihren bisherigen mathematischen Definitionen
+   verfügbar. Die [Residual-Regressionsarchitektur](residual_learning.md) beschreibt
+   die vollständigen Einstellungen.
    Gespeicherte ordinale Gaußprozesse können weiterhin ausgewertet werden.
 4. In AutoTune das Werkstück und seine Posen wählen und direkt **ML-Empfehlung …**
    öffnen. Im Dialog Aufbau und Bandgeschwindigkeit wählen, das Modell auswählen
@@ -762,6 +764,8 @@ STL-Hashes und Versuchskennungen.
 Unter Windows liegt der gemeinsame Speicher standardmäßig in
 `%APPDATA%/BiBaZuAutoTune/ml_models`. Die Metadaten dokumentieren
 Modelltyp, Modellansatz, Merkmalsversion, Kampagnen und Bibliotheksversionen.
+Für die Residual-Regressionsmodelle enthalten sie zusätzlich die tatsächlich
+verwendeten Prior- und Regressor-Hyperparameter, beim GPR auch den optimierten Kernel.
 
 ## 6. Gespeicherte Modelle validieren
 
@@ -771,10 +775,11 @@ Unter **Modellvalidierung** lassen sich gespeicherte Modelle auswählen und unab
   fünf Falten vollständige Bauteile anhand des STL-Hashes zurück. Ein Modellpaar für Physik
   und STL-Füllgrade verwendet dieselben Versuchs-IDs und Testwerkstücke. **Referenzmodelle
   für Residual Learning mitprüfen** ergänzt für den Residual-GP den bestehenden OvR-GP
-  und den Probit-GP mit Mittelwert null. Beim Residual-MLP ergänzt es das Netz mit
-  Physikgewicht 0 und 1 sowie den Residual-GP. Beim Residual Random Forest wird der
-  Random Forest mit SPS-Druckreferenz auf denselben Falten geprüft.
-  Die Kreuzvalidierung der neuronalen Netze verwendet die Hyperparameter des gespeicherten Modells.
+  und den Probit-GP mit Mittelwert null. Beim Residual-MLP (Logit) ergänzt es das Netz mit
+  Physikgewicht 0 und 1 sowie den Residual-GP (Probit OvR). Für die drei
+  Residual-Regressionsmodelle wird der entsprechende direkte Klassifikator
+  auf denselben Falten geprüft. Die Kreuzvalidierung der Residual-Regressionsmodelle
+  und neuronalen Netze klont die Hyperparameter des gespeicherten Modells.
   Bei älteren Modellen stehen bereits gespeicherte Berichte zur
   Verfügung.
 - **Externe Prüfung starten** lädt das fertige Modell, berechnet Vorhersagen für separat
@@ -785,6 +790,9 @@ Unter **Modellvalidierung** lassen sich gespeicherte Modelle auswählen und unab
 Die Berichte zeigen Log Loss, den Brier-Score für `flipped` und die Konfusionsmatrix
 gesamt, je Bauteil sowie für 90° und 180°. Der letzte Bericht je Prüfart liegt im
 Modellordner in `validation.json` bzw. `external_validation.json`.
+Bei Residual-Regression berichten beide Prüfarten zusätzlich den Anteil der
+Simplex-Korrekturen oberhalb einer numerischen Toleranz von `1e-12` sowie
+die mittlere und maximale euklidische Korrekturdistanz.
 
 ## Prüfung
 

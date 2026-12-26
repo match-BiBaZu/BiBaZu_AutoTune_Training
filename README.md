@@ -4,8 +4,12 @@ Eigenständige Desktop-Anwendung für Datenerfassung, Datenprüfung und das Trai
 von Gaußprozess, Random Forest und einem MLP mit zwei versteckten Schichten
 für zwei oder drei Flipklassen. Für die regulären Klassifikatoren stehen
 **Reines ML (20 Merkmale)**, **Semi-PI (26 Merkmale)** und **Voll-PI (29 Merkmale)**
-zum Vergleich zur Verfügung. Voll-PI ist der Standardmerkmalsatz. Die drei entsprechenden Modelltypen für
-**Residual Learning** verwenden zusätzlich den analytischen SPS-Referenzdruck.
+zum Vergleich zur Verfügung. Voll-PI ist der Standardmerkmalsatz. Die drei
+**Residual Learning**-Modelle (GPR, MLPRegressor und RandomForestRegressor) nutzen
+zusätzlich den analytischen SPS-Referenzdruck und lernen Wahrscheinlichkeitsresiduen.
+Die Probit-OvR- und Logit-Residualmodelle bleiben unter **Weitere Residual-Ansätze**
+verfügbar. Die [gemeinsame Residual-Regressionsarchitektur](docs/residual_learning.md)
+dokumentiert die Mathematik, Hyperparameter, Speicherung und Validierung.
 Die genaue [Merkmalsaufteilung und Versuchsauswertung](docs/experiments.md#vergleich-ml-semi-pi-und-pi)
 ist im Workflow dokumentiert.
 Der Workflow und seine Tests

@@ -12,6 +12,7 @@ from bibazu_autotune.ml.artifacts import (
     ORDINAL_GP_MODEL_KIND,
     RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_GPR_MODEL_KIND,
     RESIDUAL_MODEL_KINDS,
     model_feature_version,
     save_model,
@@ -28,7 +29,9 @@ from ..training_progress import TrainingUpdate
 from ..training_registry import CLASSIFIERS
 from .gaussian_process import observe_gp_optimizer
 
-GP_MODEL_KINDS = frozenset((GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND, RESIDUAL_GP_MODEL_KIND))
+GP_MODEL_KINDS = frozenset(
+    (GP_MODEL_KIND, ORDINAL_GP_MODEL_KIND, RESIDUAL_GP_MODEL_KIND, RESIDUAL_GPR_MODEL_KIND)
+)
 
 
 def model_factory(model_kind, feature_version):
@@ -142,20 +145,43 @@ def validate_on_parts(
         folds = validation_folds(features, labels, groups)
     ordered = sorted(set(labels))
     predictions = np.empty((len(labels), len(ordered))) if folds else None
+    projection_distances = []
     for i, (train, test) in enumerate(folds, 1):
         progress(f"Bauteilprüfung {i}/{len(folds)} …")
         model = create_model()
         with threadpool_limits(limits=1), threadpool_limits(limits=blas_threads, user_api="blas"):
             model.fit(features[train], labels[train])
             classes = list(model.classes_)
-            predictions[test] = model.predict_proba(features[test])[
-                :, [classes.index(label) for label in ordered]
-            ]
+            columns = [classes.index(label) for label in ordered]
+            if hasattr(model, "predict_proba_with_projection"):
+                for start in range(0, len(test), 512):
+                    indices = test[start : start + 512]
+                    probabilities, distances = model.predict_proba_with_projection(
+                        features[indices]
+                    )
+                    predictions[indices] = probabilities[:, columns]
+                    projection_distances.append(distances)
+            else:
+                predictions[test] = model.predict_proba(features[test])[:, columns]
     parts = np.asarray(groups)
     return {
         **score_predictions(labels, predictions, ordered, parts, angles),
         "folds": len(folds),
         "test_parts_by_fold": [sorted(set(parts[test].tolist())) for _, test in folds],
+        **projection_report(projection_distances),
+    }
+
+
+def projection_report(distances):
+    if not distances:
+        return {}
+    values = np.concatenate(distances)
+    return {
+        "simplex_projection": {
+            "fraction_corrected": float(np.mean(values > 1e-12)),
+            "mean_distance": float(np.mean(values)),
+            "max_distance": float(np.max(values)),
+        }
     }
 
 

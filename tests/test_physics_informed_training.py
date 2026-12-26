@@ -24,8 +24,10 @@ from bibazu_autotune.ml.artifacts import (
     PHYSICS_INFORMED_FEATURES_LABEL,
     RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_GPR_MODEL_KIND,
     RESIDUAL_LEARNING_LABEL,
     RESIDUAL_MLP_MODEL_KIND,
+    RESIDUAL_MLPR_MODEL_KIND,
     RESIDUAL_MODEL_KINDS,
     RESIDUAL_RF_MODEL_KIND,
     SEMI_PI_FEATURES,
@@ -726,6 +728,8 @@ def test_mlp_validation_preserves_saved_regularization(
         RANDOM_FOREST_MODEL_KIND,
         DEEP_MLP_MODEL_KIND,
         RESIDUAL_RF_MODEL_KIND,
+        RESIDUAL_GPR_MODEL_KIND,
+        RESIDUAL_MLPR_MODEL_KIND,
     ),
 )
 @pytest.mark.parametrize(

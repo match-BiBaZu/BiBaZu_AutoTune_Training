@@ -4,6 +4,7 @@ from math import isfinite
 from pathlib import Path
 
 from bibazu_autotune.ml.artifacts import (
+    DEEP_MLP_MODEL_KIND,
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
     RANDOM_FOREST_MODEL_KIND,
@@ -52,6 +53,12 @@ def report_text(title, report, part_names):
     lines = [metrics_line(title, report)]
     if "folds" in report:
         lines.append(f"{report['folds']} Gruppenfalten")
+    if projection := report.get("simplex_projection"):
+        lines.append(
+            f"Simplex-Projektion · {projection['fraction_corrected']:.1%} korrigiert"
+            f" · mittlere Distanz {projection['mean_distance']:.4g}"
+            f" · maximale Distanz {projection['max_distance']:.4g}"
+        )
     if report.get("class_order"):
         classes = ", ".join(report["class_order"])
         lines.append(f"Konfusionsmatrix · beobachtet × vorhergesagt · {classes}")
@@ -270,6 +277,23 @@ class ValidationPage(QWidget):
                 lines.append(timing)
             if isinstance(weight := model.get("prior_weight"), (int, float)):
                 lines.append(f"Physikgewicht λ = {weight:g}".replace(".", ","))
+            if isinstance(prior := model.get("physical_prior"), dict) and all(
+                isinstance(prior.get(key), (int, float)) and isfinite(prior[key])
+                for key in ("a", "b", "c", "epsilon")
+            ):
+                lines.append(
+                    f"Physikalischer Prior · a = {prior['a']:g} · b = {prior['b']:g} mbar"
+                    f" · c = {prior['c']:g} · ε = {prior['epsilon']:g}"
+                )
+            if isinstance(parameters := model.get("hyperparameters"), dict):
+                lines.append(
+                    "Hyperparameter · "
+                    + " · ".join(
+                        f"{key} = {value}"
+                        for key, value in parameters.items()
+                        if not key.startswith("prior_")
+                    )
+                )
             if not (path / TRAINING_SNAPSHOT_FILENAME).is_file():
                 lines.append("Für eine neue Kreuzvalidierung wird ein Trainingsdatensatz benötigt.")
             for key, title in CHECKS.items():
@@ -278,6 +302,7 @@ class ValidationPage(QWidget):
             titles = {
                 "zero_mean_probit": "Probit-GP mit m = 0",
                 GP_MODEL_KIND: "Bestehender OvR-GP",
+                DEEP_MLP_MODEL_KIND: FLIP_MODEL_LABELS[DEEP_MLP_MODEL_KIND],
                 RANDOM_FOREST_MODEL_KIND: "Random Forest mit SPS-Referenzdruck",
                 RESIDUAL_GP_MODEL_KIND: FLIP_MODEL_LABELS[RESIDUAL_GP_MODEL_KIND],
             }

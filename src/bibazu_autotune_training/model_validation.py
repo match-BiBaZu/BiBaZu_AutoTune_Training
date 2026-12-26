@@ -18,7 +18,9 @@ from bibazu_autotune.ml.artifacts import (
     ORDINAL_MLP_MODEL_KIND,
     RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_GPR_MODEL_KIND,
     RESIDUAL_MLP_MODEL_KIND,
+    RESIDUAL_MLPR_MODEL_KIND,
     RESIDUAL_RF_MODEL_KIND,
     TRAINING_SNAPSHOT_FILENAME,
     load_model,
@@ -40,6 +42,7 @@ from .physics_informed_features.dataset import read_campaigns
 from .physics_informed_features.gaussian_process import create_ordinal_gp
 from .physics_informed_features.training import (
     model_factory,
+    projection_report,
     score_predictions,
     select_blas_threads,
     training_blas_threads,
@@ -116,8 +119,11 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
         FOUR_LAYER_MLP_MODEL_KIND,
         ORDINAL_MLP_MODEL_KIND,
         RESIDUAL_MLP_MODEL_KIND,
+        RESIDUAL_GPR_MODEL_KIND,
+        RESIDUAL_MLPR_MODEL_KIND,
     ):
-        saved = load_model(path).estimator
+        # Release fitted state (especially the dense GP covariance) before fitting folds.
+        saved = clone(load_model(path).estimator)
         create_model = partial(clone, saved)
     else:
         create_model = CLASSIFIERS[model_kind].create
@@ -188,17 +194,26 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
                     reference = {"status": "unvalidated", "reason": str(exc)}
             comparators[RESIDUAL_GP_MODEL_KIND] = reference
             report["comparators"] = comparators
-        elif model_kind == RESIDUAL_RF_MODEL_KIND and references:
-            progress("Vergleich mit Random Forest mit SPS-Druckreferenz …")
-            reference_version = model_feature_version(data.version, RANDOM_FOREST_MODEL_KIND)
+        elif (
+            model_kind
+            in (RESIDUAL_RF_MODEL_KIND, RESIDUAL_GPR_MODEL_KIND, RESIDUAL_MLPR_MODEL_KIND)
+            and references
+        ):
+            direct_kind = {
+                RESIDUAL_RF_MODEL_KIND: RANDOM_FOREST_MODEL_KIND,
+                RESIDUAL_GPR_MODEL_KIND: GP_MODEL_KIND,
+                RESIDUAL_MLPR_MODEL_KIND: DEEP_MLP_MODEL_KIND,
+            }[model_kind]
+            progress("Vergleich mit direktem Klassifikator …")
+            reference_version = model_feature_version(data.version, direct_kind)
             reference_features = (
                 data.features if reference_version == data.version else data.features[:, :-1]
             )
             report["comparators"] = {
-                RANDOM_FOREST_MODEL_KIND: validate(
+                direct_kind: validate(
                     reference_features,
-                    model_factory(RANDOM_FOREST_MODEL_KIND, reference_version),
-                    RANDOM_FOREST_MODEL_KIND,
+                    model_factory(direct_kind, reference_version),
+                    direct_kind,
                 )
             }
         elif gp_cache is not None and model_kind == GP_MODEL_KIND:
@@ -247,13 +262,25 @@ def evaluate_external_model(path, campaigns, progress=lambda _message: None):
     ordered = sorted(FLIP_CLASSES)
     columns = [ordered.index(label) for label in model.classes]
     probabilities = np.zeros((len(labels), len(ordered)))
+    projection_distances = []
     progress(f"Vorhersagen für {len(labels)} externe Versuche berechnen …")
     with threadpool_limits(limits=1):
         for start in range(0, len(features), 512):
             batch = slice(start, start + 512)
-            probabilities[batch, columns] = model.probabilities(features[batch])
+            if hasattr(model.estimator, "predict_proba_with_projection"):
+                predicted, distances = model.estimator.predict_proba_with_projection(
+                    features[batch]
+                )
+                class_order = list(model.estimator.classes_)
+                probabilities[batch, columns] = predicted[
+                    :, [class_order.index(label) for label in model.classes]
+                ]
+                projection_distances.append(distances)
+            else:
+                probabilities[batch, columns] = model.probabilities(features[batch])
     angles = features[:, target_angle_column(model.feature_version)]
     report = score_predictions(labels, probabilities, ordered, groups, angles)
+    report.update(projection_report(projection_distances))
     missing = set(FLIP_CLASSES) - set(model.classes)
     report.update(
         campaign_ids=sorted({key[0] for key, use in zip(data.trial_ids, keep, strict=True) if use}),

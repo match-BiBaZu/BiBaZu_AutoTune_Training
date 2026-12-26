@@ -10,6 +10,7 @@ from bibazu_autotune.ml.artifacts import (
     FLIP_MODEL_LABELS,
     GP_MODEL_KIND,
     PHYSICS_INFORMED_FEATURES_LABEL,
+    PROBABILITY_RESIDUAL_MODEL_KINDS,
     RESIDUAL_LEARNING_LABEL,
     RESIDUAL_MODEL_KINDS,
     SEMI_PI_FEATURES_LABEL,
@@ -147,14 +148,18 @@ class TrainingPage(QWidget):
         model_options.setColumnStretch(3, 1)
         self.classifier_label = QLabel(PHYSICS_INFORMED_FEATURES_LABEL)
         form.addRow(self.classifier_label, model_options)
-        residual_options = QHBoxLayout()
-        for kind, label in FLIP_MODEL_LABELS.items():
-            if kind in RESIDUAL_MODEL_KINDS:
-                choice = QCheckBox(label)
-                self.model_checkboxes[kind] = choice
-                residual_options.addWidget(choice)
-        residual_options.addStretch()
-        form.addRow(RESIDUAL_LEARNING_LABEL, residual_options)
+        for heading, kinds in (
+            (RESIDUAL_LEARNING_LABEL, PROBABILITY_RESIDUAL_MODEL_KINDS),
+            ("Weitere Residual-Ansätze", RESIDUAL_MODEL_KINDS - PROBABILITY_RESIDUAL_MODEL_KINDS),
+        ):
+            residual_options = QHBoxLayout()
+            for kind, label in FLIP_MODEL_LABELS.items():
+                if kind in kinds:
+                    choice = QCheckBox(label)
+                    self.model_checkboxes[kind] = choice
+                    residual_options.addWidget(choice)
+            residual_options.addStretch()
+            form.addRow(heading, residual_options)
         form.addRow("Speicherordner", QLabel(str(model_directory())))
         layout.addLayout(form)
         bulk_buttons = QHBoxLayout()

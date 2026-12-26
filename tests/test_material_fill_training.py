@@ -18,7 +18,9 @@ from bibazu_autotune.ml.artifacts import (
     GP_MODEL_KIND,
     RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_GPR_MODEL_KIND,
     RESIDUAL_MLP_MODEL_KIND,
+    RESIDUAL_MLPR_MODEL_KIND,
     RESIDUAL_MODEL_KINDS,
     RESIDUAL_RF_MODEL_KIND,
     load_model,
@@ -230,6 +232,8 @@ def test_reconstruct_archived_sources(tmp_path, plan_assets, evidence):
         RESIDUAL_GP_MODEL_KIND,
         RESIDUAL_MLP_MODEL_KIND,
         RESIDUAL_RF_MODEL_KIND,
+        RESIDUAL_GPR_MODEL_KIND,
+        RESIDUAL_MLPR_MODEL_KIND,
     ],
 )
 def test_saved_paired_models_and_gui_grid(training_window, plan_assets, tmp_path, model_kind):
