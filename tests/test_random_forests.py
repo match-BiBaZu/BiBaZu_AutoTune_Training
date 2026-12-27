@@ -24,6 +24,7 @@ from bibazu_autotune.ml.features import (
 from bibazu_autotune.ml.forest_features import PressureReferenceFeatures
 from bibazu_autotune.ml.residual_learning.random_forest import project_probability_simplex
 from sklearn.ensemble import RandomForestClassifier
+from sklearn.gaussian_process.kernels import RBF, ConstantKernel
 
 from bibazu_autotune_training import model_validation, training_jobs
 from bibazu_autotune_training.physics_informed_features.dataset import TrainingData
@@ -140,11 +141,13 @@ def test_paired_shared_features_and_model_versions(data, tmp_path, monkeypatch):
 @pytest.mark.parametrize("kind", [RANDOM_FOREST_MODEL_KIND, ORDINAL_GP_MODEL_KIND])
 def test_existing_artifacts_keep_their_classifier_for_validation(data, tmp_path, monkeypatch, kind):
     features = data.features[:, :-1]
-    estimator = (
-        RandomForestClassifier(n_estimators=7, random_state=0)
-        if kind == RANDOM_FOREST_MODEL_KIND
-        else create_ordinal_gp()
-    ).fit(features, data.labels)
+    if kind == RANDOM_FOREST_MODEL_KIND:
+        estimator = RandomForestClassifier(n_estimators=7, random_state=0)
+    else:
+        estimator = create_ordinal_gp()
+        estimator[0].set_params(with_mean=False)
+        estimator[-1].set_params(kernel=ConstantKernel(2.7, (0.05, 20)) * RBF(0.65, (0.05, 20)))
+    estimator.fit(features, data.labels)
     artifact = save_model(
         estimator,
         {
@@ -177,6 +180,11 @@ def test_existing_artifacts_keep_their_classifier_for_validation(data, tmp_path,
         assert type(restored) is type(estimator)
         if kind == RANDOM_FOREST_MODEL_KIND:
             assert restored.n_estimators == 7
+        else:
+            assert not hasattr(restored[-1], "kernel_")
+            assert not hasattr(restored[0], "mean_")
+            assert not restored[0].with_mean
+            np.testing.assert_array_equal(restored[-1].kernel.theta, estimator[-1].kernel.theta)
         return original(*args, create_model=create_model, **kwargs)
 
     monkeypatch.setattr(model_validation, "validate_on_parts", observe)

@@ -610,7 +610,10 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    als Regressionsziel. Die rekonstruierte Wahrscheinlichkeit wird euklidisch
    auf den Wahrscheinlichkeitssimplex projiziert. Der GPR verwendet einen
    gemeinsamen RBF-Kernel mit Beobachtungsrauschen, das MLP ein Netz mit 32 und
-   16 Neuronen und `alpha=10`, der RF 300 Regressionsbäume mit mindestens fünf
+   16 Neuronen und `alpha=10` im unveränderten scikit-learn-MLPRegressor.
+   Die [Gradientenprüfung und der temporäre Vergleich](residual_learning.md#befund-zur-multi-output-gradientenskalierung)
+   dokumentieren die versionsspezifische Multi-Output-Inkonsistenz und die
+   Entscheidung für die Standardimplementierung. Der RF verwendet 300 Regressionsbäume mit mindestens fünf
    Versuchen pro Blatt. Die GP-Grenze von 10.000 Versuchen gilt auch für den GPR.
    Unter **Weitere Residual-Ansätze** bleiben der **Residual-Gaußprozess (Probit OvR)**
    und das **Residual-MLP (Logit)** mit ihren bisherigen mathematischen Definitionen
@@ -778,8 +781,12 @@ Unter **Modellvalidierung** lassen sich gespeicherte Modelle auswählen und unab
   und den Probit-GP mit Mittelwert null. Beim Residual-MLP (Logit) ergänzt es das Netz mit
   Physikgewicht 0 und 1 sowie den Residual-GP (Probit OvR). Für die drei
   Residual-Regressionsmodelle wird der entsprechende direkte Klassifikator
-  auf denselben Falten geprüft. Die Kreuzvalidierung der Residual-Regressionsmodelle
-  und neuronalen Netze klont die Hyperparameter des gespeicherten Modells.
+  auf denselben Falten geprüft. Die Kreuzvalidierung klont bei allen
+  Modellkonfigurationen den gespeicherten Klassifikator samt seinen
+  Konstruktorparametern und bei Residual-Regression auch die innere Pipeline.
+  Die initialen Kernelwerte, der Regressor und die Standardisierung werden
+  je Trainingsfalte aus einer ungefitten Vorlage erstellt. Bei GPC-Referenzen
+  berücksichtigt der Cache die Hyperparameter.
   Bei älteren Modellen stehen bereits gespeicherte Berichte zur
   Verfügung.
 - **Externe Prüfung starten** lädt das fertige Modell, berechnet Vorhersagen für separat

@@ -158,7 +158,7 @@ vorab der verfügbare RAM auf dem Trainingsrechner berücksichtigt werden.
 ### Neural Network
 
 `ResidualMLPRegressorClassifier` in `probability_regression.py` verwendet
-`StandardScaler` und `MLPRegressor`.
+`StandardScaler` und den unveränderten `sklearn.neural_network.MLPRegressor`.
 
 | Einstellung | Wert |
 |---|---|
@@ -181,14 +181,9 @@ Die weiteren sklearn-Standardparameter für stochastische Solver
 `n_iter_no_change=10`) sind für den gewählten L-BFGS-Solver ohne Einfluss.
 
 scikit-learn skaliert den L2-Term mit `alpha/(2*n_samples)` bezogen auf
-die Summe der quadrierten Verbindungsgewichte. Die quadratische
-Regressions-Loss-Funktion mittelt die Fehlerquadrate über Beobachtungen
-und Ausgaben mit Faktor 1/2. In der lokal eingesetzten scikit-learn-Version
-1.9.1 summiert die Implementierung der Backpropagation dagegen die Beiträge
-der Outputs zu den Gewichtsgradienten und normiert über die Beobachtungen.
-Diese Skalierungsdifferenz kann bei Multi-Output und L-BFGS die
-Konvergenz beeinflussen. Bei 7.848 Einzelbeobachtungen der bisherigen
-Datengrundlage beträgt der Koeffizient des L2-Terms rund 0,000637.
+die Summe der quadrierten Verbindungsgewichte. Bei 7.848 Einzelbeobachtungen
+der bisherigen Datengrundlage beträgt der Koeffizient des L2-Terms bei
+`alpha=10` rund 0,000637.
 Der Startwert 10 soll bei den auf Wahrscheinlichkeiten begrenzten
 Residuen eine moderate Glättung erlauben. Die bisherige Logit-Eigenimplementierung
 nutzt `0.03/2` auf ihren Parametervektor, und der direkte MLPClassifier
@@ -197,10 +192,153 @@ dieser Werte wäre daher wissenschaftlich ungeeignet. Die Regularisierung
 bleibt als Hyperparameter für den späteren werkstückbasierten Vergleich offen.
 In kleineren Trainingsfalten ist der L2-Koeffizient aufgrund der Division
 durch die Faltengröße etwas größer.
-L-BFGS verwendet die von sklearn bereitgestellte Backpropagation mit
-linearem Multi-Output und quadratischem Loss. Bei sehr kleinen synthetischen
-Datensätzen können sklearn-Konvergenzwarnungen auftreten. Optimierungsstatus
-und Generalisierung sollten in der experimentellen Untersuchung mit betrachtet werden.
+
+#### Befund zur Multi-Output-Gradientenskalierung
+
+Am 26.12.2026 wurden Verlust und Gradient in der lokal eingesetzten
+scikit-learn-Version 1.9.1 anhand des Bibliotheksquellcodes und einer
+numerischen Gradientenprüfung untersucht.
+
+Seien $N$ die Anzahl der Trainingsbeobachtungen, $K$ die Anzahl der beobachteten
+Klassen bzw. Residualoutputs, $\hat r_{ik}$ die vorhergesagte Residualkorrektur
+und $r_{ik}$ das Regressionsziel. Mit den Gewichtsmatrizen $W_l$ und den
+Biasvektoren $b_l$ ergibt sich der von sklearn ausgewertete quadratische Loss
+für ungewichtete Beobachtungen aus
+
+$$
+L(W,b)=L_{\mathrm{data}}+L_{\mathrm{L2}},
+\qquad
+L_{\mathrm{data}}=\frac{1}{2 N K}\sum_{i=1}^{N}\sum_{k=1}^{K}(\hat r_{ik}-r_{ik})^2,
+\qquad
+L_{\mathrm{L2}}=\frac{\alpha}{2N}\sum_l\|W_l\|_F^2.
+$$
+
+`squared_loss` in `sklearn/neural_network/_base.py` mittelt den quadratischen
+Fehler über Beobachtungen und Outputs. In
+`sklearn/neural_network/_multilayer_perceptron.py` bildet `_backprop`
+dagegen das Ausgabedelta aus der direkten Differenz von Vorhersage und Ziel.
+`_compute_loss_grad` dividiert die daraus berechneten Gewichts- und Biasgradienten
+durch die Beobachtungszahl, wobei der L2-Gradient der Verbindungsgewichte
+gesondert hinzukommt. Die Division des Datenanteils durch $K$ fehlt.
+Mit $\theta=(W,b)$ gilt damit für den an L-BFGS übergebenen Gradienten
+
+$$
+g_{\mathrm{sklearn}}=
+K\,\nabla_{\theta}L_{\mathrm{data}}+
+\nabla_{\theta}L_{\mathrm{L2}}.
+$$
+
+Die vom Optimierer ausgewertete Loss-Funktion und der Gradientenvektor sind
+somit bei $K>1$ inkonsistent. Der L2-Anteil ist korrekt skaliert. Bei drei
+Outputs ist der Datenanteil dreifach skaliert, was relativ zum Datenanteil
+einer schwächeren Regularisierung entspricht. L-BFGS erhält damit eine
+Loss-Funktion und ein Gradientenfeld aus unterschiedlich gewichteten
+Zielfunktionen. Eine Änderung von `alpha` beeinflusst das Verhältnis der
+Daten- und Regularisierungsanteile, während die Inkonsistenz der Berechnung
+erhalten bleibt.
+
+Für den numerischen Vergleich wurden neun synthetische Beobachtungen mit
+drei Eingangsmerkmalen, drei One-Hot-Residualzielen (abzüglich
+`[0.50, 0.49, 0.01]`), zwei versteckten Schichten mit vier und drei Neuronen,
+Tanh, L-BFGS, `alpha=0.7` und `random_state=0` verwendet. Die Eingaben wurden
+mit NumPy-Zufallsstart 42 erzeugt. Nach einem Initialisierungslauf mit einer
+Iteration wurde der Gradient aller 43 Parameter durch zentrale finite
+Differenzen mit Schrittweite `1e-6` geprüft. Der separat berechnete
+temporäre Korrekturgradient lautet
+
+$$
+g_{\mathrm{korr}}=
+\frac{g_{\mathrm{sklearn}}-\nabla_{\theta}L_{\mathrm{L2}}}{K}
++\nabla_{\theta}L_{\mathrm{L2}}.
+$$
+
+| Gradient | Maximaler Absolutfehler gegenüber finiten Differenzen | Euklidische Fehlernorm |
+|---|---:|---:|
+| Nativer sklearn-Gradient | 0,2372107 | 0,4678166 |
+| Temporär korrigierter Gradient | 3,99 × 10⁻¹¹ | 1,31 × 10⁻¹⁰ |
+
+Nach Abzug des L2-Anteils betrug das Verhältnis der Norm des nativen
+Datengradienten zur Norm des numerischen Datengradienten 3,0000000001.
+Damit ist die Skalierungsinkonsistenz für die geprüfte Bibliotheksversion
+numerisch bestätigt.
+
+#### Temporärer werkstückbasierter Vergleich
+
+Am 26.12.2026 wurden der native MLPRegressor und eine ausschließlich im
+Arbeitsspeicher gradientenkorrigierte Vergleichsvariante jeweils mit
+`alpha=1`, `alpha=10` und `alpha=30` getestet. Für die Vergleichsvariante
+wurde der Datenanteil der Gradienten je Schicht durch die Anzahl der
+Ausgaben geteilt. Die native L2-Regularisierung blieb bei demselben
+Alpha-Wert erhalten. Der Versuch umfasste 30 Fits.
+
+Verwendet wurde der korrigierte Datensatz der historischen Batch-Auswertung
+vom 26.12.2026 (`data/model_runs/2026-12-26/dataset.pkl`) mit 7.848
+Einzelversuchen an 10 Werkstücken und Merkmalsversion `residual-fill-2x2x2-axis-v4`
+(30 Merkmale, 28 Regressoreingaben). Die fünf gespeicherten Testwerkstückgruppen
+wurden exakt reproduziert.
+
+| Falte | Trainingsversuche | Testversuche | Testwerkstücke |
+|---:|---:|---:|---:|
+| 1 | 5680 | 2168 | 1 |
+| 2 | 6458 | 1390 | 1 |
+| 3 | 6305 | 1543 | 2 |
+| 4 | 6515 | 1333 | 2 |
+| 5 | 6434 | 1414 | 4 |
+
+Alle Varianten verwendeten die Standard-Priorparameter, dieselben Residualziele,
+denselben faltenweise trainierten StandardScaler, zwei versteckte Schichten
+mit 32 und 16 Neuronen, Tanh, L-BFGS, `max_iter=2000`, `max_fun=15000`,
+`tol=1e-4` und `random_state=0`. Die Vorhersagen wurden wie im regulären
+Residualmodell auf den Wahrscheinlichkeitssimplex projiziert.
+Die Kennzahlen wurden über sämtliche Out-of-Fold-Vorhersagen berechnet.
+Der Multiclass-Brier entspricht dem Mittelwert über Beobachtungen der
+Summe der quadrierten Klassenwahrscheinlichkeitsfehler.
+
+| Variante | Alpha | Brier flipped ↓ | Multiclass-Brier ↓ | Log Loss ↓ | Accuracy ↑ |
+|---|---:|---:|---:|---:|---:|
+| sklearn | 1 | 0,207391 | 0,510289 | 4,593260 | 66,28 % |
+| Temporär korrigiert | 1 | 0,201537 | 0,534941 | 4,609503 | 65,53 % |
+| sklearn | 10 | 0,184539 | 0,479146 | 2,344834 | 64,35 % |
+| Temporär korrigiert | 10 | 0,177900 | 0,494025 | 2,495832 | 65,06 % |
+| sklearn | 30 | 0,183143 | 0,508717 | 2,492889 | 63,24 % |
+| Temporär korrigiert | 30 | 0,172086 | 0,493752 | 2,087089 | 65,14 % |
+
+| Variante | Alpha | Iterationen je Falte | Ø Iterationen | Konvergenzwarnungen | Trainingsdauer gesamt (s) | CPU-Zeit gesamt (s) |
+|---|---:|---|---:|---:|---:|---:|
+| sklearn | 1 | 552, 697, 745, 488, 857 | 667,8 | 0 | 33,01 | 32,02 |
+| Temporär korrigiert | 1 | 412, 847, 650, 616, 560 | 617,0 | 0 | 33,36 | 31,02 |
+| sklearn | 10 | 324, 393, 197, 204, 379 | 299,4 | 0 | 16,79 | 16,41 |
+| Temporär korrigiert | 10 | 328, 299, 261, 507, 228 | 324,6 | 0 | 16,63 | 16,00 |
+| sklearn | 30 | 194, 247, 130, 136, 106 | 162,6 | 0 | 14,54 | 14,36 |
+| Temporär korrigiert | 30 | 229, 206, 152, 202, 159 | 189,6 | 0 | 9,07 | 8,97 |
+
+Die Trainingsdauer umfasst jeweils Standardisierung und Fit über alle fünf
+Falten. Die Läufe wurden auf einem BLAS-Thread mit der Windows-Prozesspriorität
+`Below Normal` ausgeführt, während der historische Batch weiterlief.
+Die gemessenen Wandzeiten sind daher als Werte dieser konkreten Ausführung
+zu interpretieren.
+
+Die temporär korrigierte Variante mit Alpha 30 erreichte den niedrigsten
+Flip-Brier-Score und Log Loss. Der native MLPRegressor mit Alpha 10
+erreichte den niedrigsten Multiclass-Brier und mit Alpha 1 die höchste
+Accuracy. Diese Ergebnisse zeigen auch, dass eine mathematisch konsistente
+Gradientenberechnung allein keine durchgehend besseren Testmetriken
+garantiert. Alle 30 Fits wurden ohne Konvergenzwarnung abgeschlossen.
+Der numerische Gradientenvergleich liefert davon unabhängig den Nachweis
+der Skalierungsinkonsistenz.
+
+**Implementierungsentscheidung.** Für die Studienarbeit bleibt der unveränderte
+Standard-MLPRegressor von scikit-learn mit `alpha=10` die Ausgangskonfiguration.
+Damit folgt die Regressionsimplementierung einer etablierten Bibliotheksklasse.
+Die Gradientenkorrektur wurde ausschließlich für den temporären Vergleich
+verwendet. Der Vergleich dient der Einordnung der festgestellten
+versionsspezifischen Inkonsistenz. Die Wahl der Hyperparameter erfolgt
+in einer späteren separaten Untersuchung. Bei der wissenschaftlichen
+Interpretation sind der übergebene Loss, das davon abweichende
+Gradientenfeld sowie die empirischen Validierungsmetriken zu unterscheiden.
+Die verwendete scikit-learn-Version wird gemeinsam mit den Modellen gespeichert.
+Der temporäre Versuch wurde ausschließlich im Arbeitsspeicher ausgeführt.
+Die Tabelle dokumentiert eine explorative Diagnose der Gradientenberechnung.
 
 ### Random Forest
 
@@ -250,10 +388,24 @@ Bei den Residual-Regressionsmodellen kommen `physical_prior`, `prior_weight`,
 optimierten Kernel in `fitted_kernel` fest. Die skops-Whitelist ist auf die
 jeweilige konkrete Modellart und erforderliche Kernel-/Baumtypen begrenzt.
 
-Die Kreuzvalidierung nutzt den gespeicherten Snapshot und klont das gespeicherte
-Modell mit seinen Prior- und Regressor-Einstellungen. GroupKFold hält wie bisher
-in bis zu fünf Falten vollständige Werkstücke zurück. Der StandardScaler
-wird innerhalb jedes Fits ausschließlich auf dessen Trainingsdaten angepasst.
+Die Kreuzvalidierung nutzt den gespeicherten Snapshot und erstellt für alle
+Modellkonfigurationen ungefitte Klone des gespeicherten Klassifikators.
+Die Konstruktorparameter der direkten Modelle einschließlich GPC sowie der
+historischen Probit-, Logit- und ordinalen Modelle stammen aus dem Modellartefakt.
+Beim Residual-Probit-GP sind die initialen Kernel- und Optimierungswerte
+weiterhin fest in dessen Implementierung definiert. Bei den Residual-Regressionsmodellen
+werden zusätzlich der gespeicherte innere Regressor und gegebenenfalls der
+StandardScaler als ungefitte Vorlagen geklont.
+
+Für GPC und GPR enthält der Klon den initialen Kernel (`kernel`). Die
+auf dem Gesamtdatensatz optimierten Kernel (`kernel_`), GP-Faktorisierungen,
+Netzgewichte, Bäume und Skalierungsstatistiken werden in jeder Falte neu
+bestimmt. GroupKFold hält wie bisher in bis zu fünf Falten vollständige
+Werkstücke zurück. Der StandardScaler wird innerhalb jedes Fits ausschließlich
+auf dessen Trainingsdaten angepasst. Bei optionalen Referenzvergleichen wird
+der Referenzklassifikator mit den dafür vorgesehenen Standardeinstellungen
+trainiert. Der GPC-Cache berücksichtigt neben dem Trainingssnapshot auch die
+Konfiguration der ungefitten Vorlage.
 Die externe Prüfung wertet die bereits trainierten Modelle an neuen Werkstücken
 aus. Log Loss, Flip-Brier-Score, Konfusionsmatrix und Aufschlüsselung nach
 Werkstück und Zielwinkel werden einheitlich berechnet. Die
