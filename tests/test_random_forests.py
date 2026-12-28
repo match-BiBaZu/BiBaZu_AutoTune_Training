@@ -79,9 +79,19 @@ def test_forest_training_export_and_validation_with_reference(data, tmp_path, ki
     assert model.feature_version == AXIS_RESIDUAL_VERSION
     assert model.classes == FLIP_CLASSES
     forest = model.estimator[-1] if kind == RANDOM_FOREST_MODEL_KIND else model.estimator.forest_
-    assert forest.n_estimators == 300
-    assert forest.max_features == 0.5
-    assert forest.min_samples_leaf == 5
+    if kind == RANDOM_FOREST_MODEL_KIND:
+        assert forest.n_estimators == 300
+        assert forest.max_features == 0.5
+        assert forest.min_samples_leaf == 20
+        assert forest.max_depth is None
+        assert forest.criterion == "gini"
+    else:
+        assert forest.n_estimators == 600
+        assert forest.max_features == 0.25
+        assert forest.min_samples_leaf == 2
+        assert forest.max_depth == 10
+        assert forest.criterion == "squared_error"
+    assert forest.bootstrap
     probabilities = model.probabilities(data.features)
     assert probabilities.shape == (len(data.labels), 3)
     assert (probabilities >= 0).all()

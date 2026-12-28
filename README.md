@@ -10,6 +10,8 @@ zusätzlich den analytischen SPS-Referenzdruck und lernen Wahrscheinlichkeitsres
 Die Probit-OvR- und Logit-Residualmodelle bleiben unter **Weitere Residual-Ansätze**
 verfügbar. Die [gemeinsame Residual-Regressionsarchitektur](docs/residual_learning.md)
 dokumentiert die Mathematik, Hyperparameter, Speicherung und Validierung.
+Die [zwölf regulären Modellkonfigurationen](docs/model_configurations.md)
+enthalten die final ausgewählten Einstellungen und Merkmalsgruppen.
 Die genaue [Merkmalsaufteilung und Versuchsauswertung](docs/experiments.md#vergleich-ml-semi-pi-und-pi)
 ist im Workflow dokumentiert.
 Der Workflow und seine Tests

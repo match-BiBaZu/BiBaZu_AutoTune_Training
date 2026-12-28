@@ -28,7 +28,10 @@ from bibazu_autotune.ml.features import (
 from bibazu_autotune.ml.residual_learning.probability_regression import regression_inputs
 from joblib import hash as configuration_hash
 from sklearn.base import clone
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.gaussian_process import GaussianProcessClassifier, GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import RBF, ConstantKernel
+from sklearn.neural_network import MLPClassifier, MLPRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from threadpoolctl import threadpool_limits
@@ -37,6 +40,7 @@ from bibazu_autotune_training import model_validation
 from bibazu_autotune_training.physics_informed_features.dataset import TrainingData
 from bibazu_autotune_training.physics_informed_features.training import (
     GP_MODEL_KINDS,
+    model_factory,
     train_and_save,
     validate_training_data,
     validation_folds,
@@ -102,7 +106,7 @@ def test_registry_and_feature_modes(qt_application, tmp_path, data):
 @pytest.mark.parametrize("kind", sorted(PROBABILITY_RESIDUAL_MODEL_KINDS))
 def test_training_validation_and_external_snapshot(kind, data, tmp_path, monkeypatch):
     spec = CLASSIFIERS[kind]
-    parameters = {"prior_c": 1.15, "prior_b": 800.0, "prior_weight": 0.6}
+    parameters = {"prior_c": 1.15, "prior_b": 800.0}
     if kind == RESIDUAL_GPR_MODEL_KIND:
         parameters.update(noise_variance=0.15, optimizer=None)
     elif kind == RESIDUAL_MLPR_MODEL_KIND:
@@ -196,6 +200,59 @@ MODEL_CONFIGURATIONS = [
 ]
 
 
+@pytest.mark.parametrize("kind,version", [
+    (kind, version) for kind, version in MODEL_CONFIGURATIONS
+    if kind not in (RESIDUAL_GP_MODEL_KIND, RESIDUAL_MLP_MODEL_KIND)
+])
+def test_final_regular_model_defaults(kind, version):
+    model = model_factory(kind, version)()
+    if kind in PROBABILITY_RESIDUAL_MODEL_KINDS:
+        assert model.prior_parameters() == {"a": 2.0, "b": 2000.0, "c": 1.0, "epsilon": 0.02}
+        assert "prior_weight" not in model.get_params()
+        assert model.set_params(prior_c=1.2).prior_parameters()["c"] == 1.2
+        inner = model._make_regressor()
+    else:
+        inner = model
+    if isinstance(inner, Pipeline):
+        assert type(inner[0]) is StandardScaler
+        assert inner[0].with_mean and inner[0].with_std
+        inner = inner[-1]
+    expected = {
+        RANDOM_FOREST_MODEL_KIND: (RandomForestClassifier, {
+            "n_estimators": 300, "min_samples_leaf": 20, "max_features": 0.5,
+            "max_depth": None, "criterion": "gini", "bootstrap": True, "n_jobs": 1,
+        }),
+        DEEP_MLP_MODEL_KIND: (MLPClassifier, {
+            "hidden_layer_sizes": (32, 16), "alpha": 100, "activation": "tanh",
+            "solver": "lbfgs", "max_iter": 2000, "max_fun": 15000, "tol": 1e-4,
+        }),
+        GP_MODEL_KIND: (GaussianProcessClassifier, {"multi_class": "one_vs_rest", "n_jobs": 1}),
+        RESIDUAL_RF_MODEL_KIND: (RandomForestRegressor, {
+            "n_estimators": 600, "min_samples_leaf": 2, "max_features": 0.25,
+            "max_depth": 10, "criterion": "squared_error", "bootstrap": True, "n_jobs": 1,
+        }),
+        RESIDUAL_MLPR_MODEL_KIND: (MLPRegressor, {
+            "hidden_layer_sizes": (64, 32), "alpha": 300, "activation": "tanh",
+            "loss": "squared_error",
+            "solver": "lbfgs", "max_iter": 2000, "max_fun": 15000, "tol": 1e-4,
+        }),
+        RESIDUAL_GPR_MODEL_KIND: (GaussianProcessRegressor, {
+            "alpha": 5.00000001, "normalize_y": False,
+        }),
+    }
+    expected_class, parameters = expected[kind]
+    assert type(inner) is expected_class
+    assert inner.random_state == 0
+    assert all(inner.get_params()[key] == value for key, value in parameters.items())
+    if kind in (GP_MODEL_KIND, RESIDUAL_GPR_MODEL_KIND):
+        assert inner.optimizer == "fmin_l_bfgs_b" and inner.n_restarts_optimizer == 0
+        assert inner.kernel.k1.constant_value == inner.kernel.k2.length_scale == 1.0
+        assert inner.kernel.k1.constant_value_bounds == (0.01, 100)
+        assert inner.kernel.k2.length_scale_bounds == (0.01, 100)
+    if kind == RESIDUAL_GPR_MODEL_KIND:
+        assert model.noise_variance == 5.0 and model.jitter == 1e-8
+
+
 def _configured_estimator(kind, estimator):
     if kind == GP_MODEL_KIND:
         estimator[0].set_params(with_mean=False)
@@ -216,13 +273,13 @@ def _configured_estimator(kind, estimator):
             constant_value=2.7,
             length_scale=0.65,
             noise_variance=0.15,
-            prior_weight=0.6,
+            prior_b=800.0,
             random_state=17,
         )
     elif kind == RESIDUAL_MLPR_MODEL_KIND:
-        estimator.set_params(alpha=0.7, max_iter=25, prior_weight=0.6, random_state=17)
+        estimator.set_params(alpha=0.7, max_iter=25, prior_b=800.0, random_state=17)
     elif kind == RESIDUAL_RF_MODEL_KIND:
-        estimator.set_params(n_estimators=7, min_samples_leaf=2, prior_weight=0.6, random_state=17)
+        estimator.set_params(n_estimators=7, min_samples_leaf=2, prior_b=800.0, random_state=17)
     elif kind == RESIDUAL_MLP_MODEL_KIND:
         estimator.set_params(alpha=0.07, prior_weight=0.6, max_iter=25, random_state=17)
     return estimator

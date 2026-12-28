@@ -9,6 +9,7 @@ from bibazu_autotune.ml.artifacts import (
     GP_MODEL_KIND,
     RANDOM_FOREST_MODEL_KIND,
     RESIDUAL_GP_MODEL_KIND,
+    RESIDUAL_MLP_MODEL_KIND,
     RESIDUAL_MODEL_KINDS,
     TRAINING_SNAPSHOT_FILENAME,
     model_directory,
@@ -275,7 +276,9 @@ class ValidationPage(QWidget):
                 if type(threads) is int and threads > 0:
                     timing += f" · {threads} BLAS-Threads"
                 lines.append(timing)
-            if isinstance(weight := model.get("prior_weight"), (int, float)):
+            if model["model_kind"] == RESIDUAL_MLP_MODEL_KIND and isinstance(
+                weight := model.get("prior_weight"), (int, float)
+            ):
                 lines.append(f"Physikgewicht λ = {weight:g}".replace(".", ","))
             if isinstance(prior := model.get("physical_prior"), dict) and all(
                 isinstance(prior.get(key), (int, float)) and isfinite(prior[key])

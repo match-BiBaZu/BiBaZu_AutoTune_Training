@@ -7,7 +7,14 @@ def create_random_forest(*, use_reference_transform=True):
     from sklearn.pipeline import make_pipeline
 
     forest = RandomForestClassifier(
-        n_estimators=300, min_samples_leaf=5, max_features=0.5, random_state=0, n_jobs=1
+        n_estimators=300,
+        min_samples_leaf=20,
+        max_features=0.5,
+        max_depth=None,
+        criterion="gini",
+        bootstrap=True,
+        random_state=0,
+        n_jobs=1,
     )
     if use_reference_transform:
         return make_pipeline(PressureReferenceFeatures(), forest)

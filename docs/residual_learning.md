@@ -1,5 +1,8 @@
 # Gemeinsame Residualregression
 
+Die [zwölf regulären Modellkonfigurationen](model_configurations.md) fassen
+die finalen Einstellungen nach der explorativen Hyperparameteroptimierung zusammen.
+
 ## Modellvergleich
 
 Die regulären zwölf Konfigurationen verwenden dieselben Versuchseinzelbeobachtungen
@@ -37,7 +40,7 @@ Kippkante gilt
 z          = a * tanh((p - c * p_ref) / b)
 P_tip      = Phi(z)
 P_physical = [Phi(-z), (1 - epsilon) * P_tip, epsilon * P_tip]
-P_base     = lambda * P_physical + (1 - lambda) / K
+P_base     = P_physical
 r_i        = one_hot(y_i) - P_base(x_i)
 P_raw      = P_base(x) + regressor.predict(X_residual)
 P_final    = projection_onto_probability_simplex(P_raw)
@@ -53,14 +56,12 @@ der beiden Endzustände, daher gilt `[0.5, 0.5]`.
 | Priorparameter | Standardwert | Bedeutung |
 |---|---:|---|
 | `prior_a` | 2,0 | positive Probit-Skalierung und Sättigungsgrenze |
-| `prior_b` | 1000 mbar | positive Breite des Druckübergangs |
+| `prior_b` | 2000 mbar | positive Breite des Druckübergangs |
 | `prior_c` | 1,0 | positiver Faktor der Referenz innerhalb des Priors |
 | `prior_epsilon` | 0,02 | Overflip-Anteil im Dreiklassenprior, 0 bis 1 |
-| `prior_weight` | 1,0 | Physikgewicht lambda, 0 bis 1 |
 
 Am Referenzdruck gilt standardmäßig `[0.50, 0.49, 0.01]`.
-Lambda 0 setzt eine Gleichverteilung als Basis an. Die physikalisch
-abgeleiteten Eingangsmerkmale bleiben dabei erhalten. Der Faktor c wirkt
+Die physikalische Verteilung dient unmittelbar als Basisverteilung. Der Faktor c wirkt
 ausschließlich im Prior, Druckdifferenz und Druckverhältnis verwenden immer
 den ursprünglichen analytischen SPS-Referenzdruck.
 
@@ -108,9 +109,9 @@ verwendet `StandardScaler` und einen `GaussianProcessRegressor`.
 | RBF-Längenskala Anfangswert, Grenzen | 1,0 / 0,01–100 |
 | Optimierer | L-BFGS-B (`fmin_l_bfgs_b`) |
 | Neustarts | 0 |
-| Beobachtungsvarianz `noise_variance` | 0,1 |
+| Beobachtungsvarianz `noise_variance` | 5,0 |
 | Numerischer Jitter | 1e-8 |
-| GPR `alpha` | 0,10000001 |
+| GPR `alpha` | 5,00000001 |
 | `normalize_y` | False |
 | Zufallsstart | 0 |
 | Max. Versuche im Trainingsregister | 10.000 |
@@ -120,18 +121,16 @@ Der StandardScaler verwendet `copy=True`, `with_mean=True` und `with_std=True`.
 
 Einzelne One-Hot-Ziele sind kategoriale Zufallsbeobachtungen. Ihre bedingte
 Varianz für eine Klasse ist `p_k * (1 - p_k)`, bis zu 0,25. Die Kreuzkovarianz
-zweier verschiedener Klassen ist `-p_k * p_j`. Eine konstante positive
-Varianz von 0,1 approximiert als Startwert dieses heteroskedastische und
-korrelierte Beobachtungsrauschen. Der physikalische Dreiklassenprior am
-Referenzdruck ergibt im Mittel über die Klassen eine Bernoulli-Varianz
-von rund 0,17. In den Sättigungsbereichen ist sie deutlich kleiner.
-Der Wert 0,1 liegt zwischen diesen Größenordnungen. Identische Eingänge mit unterschiedlichen
+zweier verschiedener Klassen ist `-p_k * p_j`. Der ursprüngliche Startwert 0,1
+orientierte sich an dieser Varianz. Die explorative Hyperparameteroptimierung
+empfiehlt 5,0 als effektive Regularisierung der GP-Kovarianz. Der Wert geht
+über die mögliche Bernoulli-Varianz hinaus und beschreibt hier die Stärke
+der Glättung. Identische Eingänge mit unterschiedlichen
 Ausgängen bleiben zulässig. Die regularisierte Kovarianzmatrix
 `K + (sigma² + jitter) * I` ist auch bei wiederholten Eingängen positiv definit. Der separate kleine
 Jitter hat eine numerische Funktion. Die feste Varianz vermeidet einen
 zusätzlichen optimierten WhiteKernel-Parameter und hält den
-Rauschannahmenvergleich nachvollziehbar. Sie ist eine Hypothese für die spätere
-experimentelle Prüfung.
+Rauschannahmenvergleich nachvollziehbar.
 
 Alle Klassenresiduen bilden eine Matrix mit zwei oder drei Spalten. sklearn
 verwendet einen gemeinsamen Kernel und eine gemeinsame Cholesky-Faktorisierung
@@ -162,12 +161,12 @@ vorab der verfügbare RAM auf dem Trainingsrechner berücksichtigt werden.
 
 | Einstellung | Wert |
 |---|---|
-| Versteckte Schichten | 32, 16 |
+| Versteckte Schichten | 64, 32 |
 | Versteckte Aktivierung | tanh |
 | Ausgabe | 2 bzw. 3 lineare Residualoutputs (identity) |
 | Loss | squared_error |
 | Solver | lbfgs |
-| L2-Regularisierung `alpha` | 10,0 |
+| L2-Regularisierung `alpha` | 300,0 |
 | Max. Iterationen | 2000 |
 | `max_fun`, `tol` | 15000, 0,0001 |
 | Zufallsstart | 0 |
@@ -183,13 +182,11 @@ Die weiteren sklearn-Standardparameter für stochastische Solver
 scikit-learn skaliert den L2-Term mit `alpha/(2*n_samples)` bezogen auf
 die Summe der quadrierten Verbindungsgewichte. Bei 7.848 Einzelbeobachtungen
 der bisherigen Datengrundlage beträgt der Koeffizient des L2-Terms bei
-`alpha=10` rund 0,000637.
-Der Startwert 10 soll bei den auf Wahrscheinlichkeiten begrenzten
-Residuen eine moderate Glättung erlauben. Die bisherige Logit-Eigenimplementierung
-nutzt `0.03/2` auf ihren Parametervektor, und der direkte MLPClassifier
-verwendet einen anderen Loss mit `alpha=300`. Eine direkte Gleichsetzung
-dieser Werte wäre daher wissenschaftlich ungeeignet. Die Regularisierung
-bleibt als Hyperparameter für den späteren werkstückbasierten Vergleich offen.
+`alpha=300` rund 0,0191. Dieser Wert wurde im explorativen
+werkstückbasierten Vergleich ausgewählt. Die historische Logit-Eigenimplementierung
+nutzt `0.03/2` auf ihren Parametervektor. Der direkte MLPClassifier
+verwendet einen anderen Loss mit `alpha=100`. Die jeweilige
+Zielfunktion bestimmt die Bedeutung der Regularisierungsparameter.
 In kleineren Trainingsfalten ist der L2-Koeffizient aufgrund der Division
 durch die Faltengröße etwas größer.
 
@@ -285,7 +282,7 @@ wurden exakt reproduziert.
 | 4 | 6515 | 1333 | 2 |
 | 5 | 6434 | 1414 | 4 |
 
-Alle Varianten verwendeten die Standard-Priorparameter, dieselben Residualziele,
+Alle damaligen Varianten verwendeten die ursprünglichen Priorparameter (b=1000 mbar), dieselben Residualziele,
 denselben faltenweise trainierten StandardScaler, zwei versteckte Schichten
 mit 32 und 16 Neuronen, Tanh, L-BFGS, `max_iter=2000`, `max_fun=15000`,
 `tol=1e-4` und `random_state=0`. Die Vorhersagen wurden wie im regulären
@@ -328,12 +325,14 @@ Der numerische Gradientenvergleich liefert davon unabhängig den Nachweis
 der Skalierungsinkonsistenz.
 
 **Implementierungsentscheidung.** Für die Studienarbeit bleibt der unveränderte
-Standard-MLPRegressor von scikit-learn mit `alpha=10` die Ausgangskonfiguration.
+Standard-MLPRegressor von scikit-learn erhalten. Die spätere
+Hyperparameteruntersuchung ergab `alpha=300` und Schichtgrößen (64, 32).
 Damit folgt die Regressionsimplementierung einer etablierten Bibliotheksklasse.
 Die Gradientenkorrektur wurde ausschließlich für den temporären Vergleich
 verwendet. Der Vergleich dient der Einordnung der festgestellten
-versionsspezifischen Inkonsistenz. Die Wahl der Hyperparameter erfolgt
-in einer späteren separaten Untersuchung. Bei der wissenschaftlichen
+versionsspezifischen Inkonsistenz. Die finalen Hyperparameter und die beobachteten
+L-BFGS-Warnungen sind in [den Modellkonfigurationen](model_configurations.md)
+dokumentiert. Bei der wissenschaftlichen
 Interpretation sind der übergebene Loss, das davon abweichende
 Gradientenfeld sowie die empirischen Validierungsmetriken zu unterscheiden.
 Die verwendete scikit-learn-Version wird gemeinsam mit den Modellen gespeichert.
@@ -349,10 +348,10 @@ Regressor. Das Training verwendet die gemeinsame Residualarchitektur.
 | Einstellung | Wert |
 |---|---|
 | Regressor | RandomForestRegressor (Multi-Output) |
-| Anzahl Bäume | 300 |
-| Mindestanzahl Versuche je Blatt | 5 |
-| Merkmalsanteil je Split | 0,5 |
-| Maximale Tiefe | None |
+| Anzahl Bäume | 600 |
+| Mindestanzahl Versuche je Blatt | 2 |
+| Merkmalsanteil je Split | 0,25 |
+| Maximale Tiefe | 10 |
 | Kriterium | squared_error |
 | Bootstrap | True |
 | Zufallsstart | 0 |
@@ -382,11 +381,14 @@ den zuvor trainierten Prior, solange das Modell noch nicht erneut angepasst wurd
 
 Die bestehenden skops-Modellbundles enthalten Modellart, Modellansatz,
 Merkmalsversion, Klassen, Bibliotheken, Trainingsdauer und Trainingssnapshot.
-Bei den Residual-Regressionsmodellen kommen `physical_prior`, `prior_weight`,
+Bei den Residual-Regressionsmodellen kommen `physical_prior`,
 `hyperparameters`, `regressor_hyperparameters` und bei GPR/MLPR
 `scaler_hyperparameters` hinzu. Der GPR hält außerdem den tatsächlich
 optimierten Kernel in `fitted_kernel` fest. Die skops-Whitelist ist auf die
 jeweilige konkrete Modellart und erforderliche Kernel-/Baumtypen begrenzt.
+Gespeicherte Residual-Regressionsmodelle, die mit dem früheren Physikgewicht 1
+trainiert wurden, werden beim Laden auf die direkte Prior-Berechnung abgebildet.
+Modelle mit abweichenden Gewichten erfordern ein erneutes Training.
 
 Die Kreuzvalidierung nutzt den gespeicherten Snapshot und erstellt für alle
 Modellkonfigurationen ungefitte Klone des gespeicherten Klassifikators.
@@ -420,7 +422,7 @@ verwenden den bisherigen Ablauf.
 
 Für den späteren experimentellen Vergleich sind insbesondere die feste
 GP-Rauschannahme, MLP-Regularisierung, mögliche Kalibrierung der
-Wahrscheinlichkeiten, Projektionseingriffe und der Einfluss von lambda
+Wahrscheinlichkeiten und Projektionseingriffe
 mit identischen Werkstückfalten zu untersuchen. Bei den Priorvarianten
 sollte die Bedeutung des Referenzdruckfaktors c als Veränderung der
 Basisverteilung bei identischen ML-Merkmalen dokumentiert werden.

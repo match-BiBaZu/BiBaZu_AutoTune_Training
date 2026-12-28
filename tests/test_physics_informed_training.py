@@ -669,7 +669,7 @@ def test_scaled_model_export_preserves_class_probabilities(
 @pytest.mark.parametrize(
     "kind,old_alpha,new_alpha,legacy_factory",
     [
-        (DEEP_MLP_MODEL_KIND, 0.1, 300.0, None),
+        (DEEP_MLP_MODEL_KIND, 0.1, 100.0, None),
         (FOUR_LAYER_MLP_MODEL_KIND, 0.1, 300.0, create_four_layer_mlp),
         (ORDINAL_MLP_MODEL_KIND, 0.01, 0.03, create_ordinal_mlp),
         (RESIDUAL_MLP_MODEL_KIND, 0.001, 0.03, None),
