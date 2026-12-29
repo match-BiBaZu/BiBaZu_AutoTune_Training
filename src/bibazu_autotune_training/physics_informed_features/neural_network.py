@@ -2,7 +2,7 @@
 
 
 def create_deep_mlp():
-    return _create_mlp((32, 16), alpha=100.0, max_iter=2000)
+    return _create_mlp((32, 16), alpha=300.0, max_iter=2000)
 
 
 def create_four_layer_mlp():

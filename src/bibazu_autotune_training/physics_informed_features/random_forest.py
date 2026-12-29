@@ -7,10 +7,10 @@ def create_random_forest(*, use_reference_transform=True):
     from sklearn.pipeline import make_pipeline
 
     forest = RandomForestClassifier(
-        n_estimators=300,
-        min_samples_leaf=20,
+        n_estimators=150,
+        min_samples_leaf=10,
         max_features=0.5,
-        max_depth=None,
+        max_depth=5,
         criterion="gini",
         bootstrap=True,
         random_state=0,

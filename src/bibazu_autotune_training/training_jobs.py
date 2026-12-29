@@ -22,7 +22,7 @@ from bibazu_autotune.ml.features import (
     feature_list,
 )
 
-from .hyperparameter_profiles import BRIER_PROFILE
+from .hyperparameter_profiles import STANDARD_PROFILE
 from .physics_informed_features.training import (
     GP_MODEL_KINDS,
     available_training_cpus,
@@ -73,7 +73,7 @@ def _train_job(
     *,
     progress=None,
     model_progress=None,
-    profile=BRIER_PROFILE,
+    profile=STANDARD_PROFILE,
 ):
     observed = None
 
@@ -135,7 +135,7 @@ def run_training_jobs(
     *,
     comparison=None,
     model_progress=None,
-    profile=BRIER_PROFILE,
+    profile=STANDARD_PROFILE,
 ):
     version = dataset.feature_version
     if RESIDUAL_MODEL_KINDS.intersection(names) and comparison is None:

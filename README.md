@@ -12,6 +12,9 @@ verfügbar. Die [gemeinsame Residual-Regressionsarchitektur](docs/residual_learn
 dokumentiert die Mathematik, Hyperparameter, Speicherung und Validierung.
 Die [zwölf regulären Modellkonfigurationen](docs/model_configurations.md)
 enthalten die final ausgewählten Einstellungen und Merkmalsgruppen.
+Die normale Trainingsauswahl verwendet die ausgewogenen RF-/MLP-Einstellungen;
+das Brier-optimierte Profil bleibt auswählbar. Die lokalen Ergebnisse der Studienarbeit
+sind unter `data/model_runs/README.md` zusammengefasst.
 Die genaue [Merkmalsaufteilung und Versuchsauswertung](docs/experiments.md#vergleich-ml-semi-pi-und-pi)
 ist im Workflow dokumentiert.
 Der Workflow und seine Tests

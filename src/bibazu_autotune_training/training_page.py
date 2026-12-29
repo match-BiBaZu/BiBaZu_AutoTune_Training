@@ -50,7 +50,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .hyperparameter_profiles import BALANCED_PARAMETERS, BALANCED_PROFILE, PROFILE_LABELS
+from .hyperparameter_profiles import BRIER_PROFILE, PROFILE_LABELS, STANDARD_PROFILE
 from .physics_informed_features import CLASSIFIERS
 from .physics_informed_features.dataset import read_campaigns
 from .physics_informed_features.training import validate_training_data
@@ -138,8 +138,10 @@ class TrainingPage(QWidget):
         self.feature_mode.setCurrentIndex(self.feature_mode.findData(AXIS_GEOMETRY_FILL_VERSION))
         form.addRow("Merkmalsatz", self.feature_mode)
         self.hyperparameter_profile = QComboBox()
-        for profile, label in PROFILE_LABELS.items():
-            self.hyperparameter_profile.addItem(label, profile)
+        self.hyperparameter_profile.addItem(
+            "Standard (ausgewogen, GP unverändert)", STANDARD_PROFILE
+        )
+        self.hyperparameter_profile.addItem(PROFILE_LABELS[BRIER_PROFILE], BRIER_PROFILE)
         form.addRow("Hyperparameterprofil", self.hyperparameter_profile)
         model_options = QGridLayout()
         self.model_checkboxes = {}
@@ -324,8 +326,6 @@ class TrainingPage(QWidget):
         )
         for kind, checkbox in self.model_checkboxes.items():
             supported = supports_residual or kind not in RESIDUAL_MODEL_KINDS
-            if self.hyperparameter_profile.currentData() == BALANCED_PROFILE:
-                supported = supported and kind in BALANCED_PARAMETERS
             if not supported and checkbox.isChecked():
                 with QSignalBlocker(checkbox):
                     checkbox.setChecked(False)
@@ -498,8 +498,6 @@ class TrainingPage(QWidget):
             return
         dataset, name = self.dataset, self.name.text().strip()
         profile = self.hyperparameter_profile.currentData()
-        if profile == BALANCED_PROFILE:
-            name = f"{name} · {PROFILE_LABELS[profile]}"
         kinds = self.selected_model_kinds()
         names = {
             kind: f"{name} · {FLIP_MODEL_LABELS[kind]}" if len(kinds) > 1 else name

@@ -25,7 +25,12 @@ from bibazu_autotune.ml.features import (
 from bibazu_autotune.ml.fit_progress import observe_fit
 from bibazu_autotune.ml.offset_coverage import OFFSET_TRAINING_SETUPS
 
-from ..hyperparameter_profiles import BRIER_PROFILE, PROFILE_LABELS, profile_factory
+from ..hyperparameter_profiles import (
+    PROFILE_LABELS,
+    STANDARD_PROFILE,
+    profile_factory,
+    resolve_profile,
+)
 from ..training_progress import TrainingUpdate
 from ..training_registry import CLASSIFIERS
 from .gaussian_process import observe_gp_optimizer
@@ -248,7 +253,7 @@ def train_and_save(
     comparison=None,
     model_progress=None,
     blas_threads=None,
-    profile=BRIER_PROFILE,
+    profile=STANDARD_PROFILE,
 ):
     from threadpoolctl import threadpool_limits
 
@@ -264,6 +269,7 @@ def train_and_save(
         feature_version in BASE_VERSION_BY_RESIDUAL or feature_version in RELATIVE_PRESSURE_VERSIONS
     )
     estimator = profile_factory(model_factory(model_kind, feature_version), model_kind, profile)()
+    profile = resolve_profile(model_kind, profile)
     if blas_threads is None:
         blas_threads = select_blas_threads(training_blas_threads(model_kind), len(labels), progress)
     with threadpool_limits(limits=1), threadpool_limits(limits=blas_threads, user_api="blas"):

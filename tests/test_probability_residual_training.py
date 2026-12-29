@@ -219,17 +219,17 @@ def test_final_regular_model_defaults(kind, version):
         inner = inner[-1]
     expected = {
         RANDOM_FOREST_MODEL_KIND: (RandomForestClassifier, {
-            "n_estimators": 300, "min_samples_leaf": 20, "max_features": 0.5,
-            "max_depth": None, "criterion": "gini", "bootstrap": True, "n_jobs": 1,
+            "n_estimators": 150, "min_samples_leaf": 10, "max_features": 0.5,
+            "max_depth": 5, "criterion": "gini", "bootstrap": True, "n_jobs": 1,
         }),
         DEEP_MLP_MODEL_KIND: (MLPClassifier, {
-            "hidden_layer_sizes": (32, 16), "alpha": 100, "activation": "tanh",
+            "hidden_layer_sizes": (32, 16), "alpha": 300, "activation": "tanh",
             "solver": "lbfgs", "max_iter": 2000, "max_fun": 15000, "tol": 1e-4,
         }),
         GP_MODEL_KIND: (GaussianProcessClassifier, {"multi_class": "one_vs_rest", "n_jobs": 1}),
         RESIDUAL_RF_MODEL_KIND: (RandomForestRegressor, {
-            "n_estimators": 600, "min_samples_leaf": 2, "max_features": 0.25,
-            "max_depth": 10, "criterion": "squared_error", "bootstrap": True, "n_jobs": 1,
+            "n_estimators": 150, "min_samples_leaf": 40, "max_features": "sqrt",
+            "max_depth": 20, "criterion": "squared_error", "bootstrap": True, "n_jobs": 1,
         }),
         RESIDUAL_MLPR_MODEL_KIND: (MLPRegressor, {
             "hidden_layer_sizes": (64, 32), "alpha": 300, "activation": "tanh",

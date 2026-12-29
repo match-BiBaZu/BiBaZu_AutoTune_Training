@@ -13,7 +13,9 @@ from bibazu_autotune.ml.features import (
 from bibazu_autotune_training.hyperparameter_profiles import (
     BALANCED_PARAMETERS,
     BALANCED_PROFILE,
+    BRIER_PARAMETERS,
     BRIER_PROFILE,
+    STANDARD_PROFILE,
     profile_factory,
 )
 from bibazu_autotune_training.model_validation import _file_sha256, _verified_precomputed_report
@@ -33,10 +35,14 @@ def test_balanced_factory_preserves_other_parameters(kind, version):
     baseline = profile_factory(create, kind, BRIER_PROFILE)().get_params()
     balanced = profile_factory(create, kind, BALANCED_PROFILE)().get_params()
     names = BALANCED_PARAMETERS[kind]
+    standard = profile_factory(create, kind, STANDARD_PROFILE)().get_params()
     for key, value in balanced.items():
         leaf = key.rsplit("__", 1)[-1]
         if leaf in names or isinstance(value, (str, int, float, bool, type(None), tuple)):
             assert value == names.get(leaf, baseline[key])
+            assert value == standard[key]
+        if leaf in BRIER_PARAMETERS[kind]:
+            assert baseline[key] == BRIER_PARAMETERS[kind][leaf]
     assert {
         k: repr(v) for k, v in profile_factory(create, kind, BRIER_PROFILE)().get_params().items()
     } == {k: repr(v) for k, v in baseline.items()}

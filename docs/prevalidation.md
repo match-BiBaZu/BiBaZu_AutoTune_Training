@@ -1,6 +1,19 @@
 ﻿# Finale Entwicklungsvorvalidierung
 
-Der Ablauf verwendet die unveränderten zwölf regulären Modellfabriken aus
+Die finale Studienarbeit verwendet die zwölf regulären Modellkonfigurationen
+mit ausgewogenen RF-/MLP-Standardparametern und zusätzlich den Brier-optimierten
+Residual RF. Die verifizierten Ergebnisse liegen in `data/model_runs/04_LOWO_Vorvalidierung`.
+Die experimentellen Empfehlungen, Versuchsplanung und Rasterbilder liegen in
+`data/model_runs/05_Experimentelle_Validierung` beziehungsweise `03_Rasterbilder_Studienarbeit`.
+Die ursprünglichen zehn Ergebnisordner werden vollständig auf Laufwerk D archiviert.
+
+Die Aufbereitung aus den abgeschlossenen Läufen kann mit `tools/finalize_study.py prepare`
+und `tools/finalize_study.py render` wiederholt werden. Die Skripte suchen die Quellen
+im lokalen Ergebnisordner oder im Archiv unter `D:/Studienarbeit/Archiv_BiBaZu_AutoTune/model_runs`.
+
+## Historischer Batch vom 28.12.2026
+
+Der ursprüngliche Ablauf verwendete die zwölf Brier-optimierten Modellfabriken aus
 [model_configurations.md](model_configurations.md) und die gemeinsame Residualarchitektur aus
 [residual_learning.md](residual_learning.md). Die Vorbereitung liest die geprüfte lokale
 Optimierungsbasis und baut die korrigierten Merkmale aus den archivierten Kampagnen neu auf.
@@ -8,14 +21,14 @@ Vor dem Fit müssen Versuchskennungen, Klassen, Gruppen und sämtliche Merkmale 
 sein. Erwartet werden 7.848 gültige Einzelversuche aus 37 Kampagnen an zehn Werkstücken,
 ausschließlich Y-Flips. Die archivierten Offsets werden mit den analytischen Kandidaten abgeglichen.
 
-## Ablauf
+### Ablauf des historischen Batches
 
 In der Training-Anwendung stehen die bisherige werkstückbasierte Kreuzvalidierung und
 Leave-One-Workpiece-Out zur Wahl. Die Berichte werden als validation.json bzw.
 lowo_validation.json im jeweiligen Modellordner gespeichert.
 
-Der separate Batch wird offline aus dem Training-Repository mit dessen Python-Umgebung ausgeführt.
-Für einen neuen Lauf einen eigenen Ergebnisordner wählen.
+Der archivierte Batch wurde offline mit dem eingefrorenen Quellcode ausgeführt.
+Die folgenden Befehle dokumentieren den ursprünglichen Ablauf und die ehemaligen Pfade.
 
 ```powershell
 $run = 'data/model_runs/2026-12-28_Finale_LOWO'
@@ -126,14 +139,15 @@ Nach der RF-/MLP-Phase wird ein Zwischenbericht erstellt. Nach der GP-Phase wird
 Übersicht automatisch aktualisiert. Unvollständige Modell-Seed-Kombinationen erscheinen in
 den Einzelvorhersagen, aggregierte Metriken erfordern eine vollständige OOF-Abdeckung.
 
-## Experimenteller Vergleich der beiden Hyperparameterprofile (29.12.2026)
+## Historischer Vergleich der beiden Hyperparameterprofile (29.12.2026)
 
 Der Vergleich verwendet zwölf Brier-optimierte Standardmodelle und sieben zusätzliche
  ausgewogene Modelle. Das ausgewogene Residual-MLP entspricht dem Standardmodell und wird
 unter beiden Vergleichsrollen mit derselben Modell-ID geführt. Die festgelegten Parameter
 stehen in [model_configurations.md](model_configurations.md).
 
-Die Untersuchung liegt in `data/model_runs/2026-12-29_Experimenteller_Modellvergleich`.
+Die ursprüngliche Untersuchung liegt nach der Archivierung in
+`D:/Studienarbeit/Archiv_BiBaZu_AutoTune/model_runs/2026-12-29_Experimenteller_Modellvergleich`.
 Der Supervisor wartet auf die vollständig abgeschlossene GP-Vorvalidierung, bevor er weitere
 Fits oder umfangreiche Rasterprognosen startet. Drei bereits trainierte ausgewogene Seed-0-Modelle
 werden nach Abgleich der Datenbasis, Merkmalsdefinition und Parameter wiederverwendet. Die vier
@@ -158,8 +172,8 @@ mit experimenteller Referenz und Restricted Recommendation. Die zehn vorab festg
 Validierungsaufgaben werden auf dem gemeinsamen produktiven Standardraster bewertet.
 Ihre Prognosen können später mit den unabhängigen Experimenten verglichen werden.
 
-Der lokale Hintergrundauftrag kann nach einem Abbruch aus demselben Ergebnisordner fortgesetzt
-werden. Der Supervisor protokolliert den Fortschritt in `status.json` und `supervisor_status.json`.
+Der historische Supervisor protokollierte den Fortschritt in `status.json` und `supervisor_status.json`.
+Die folgende Anweisung dokumentiert seinen ursprünglichen Aufruf vor der Archivierung.
 
 ```powershell
 .\.venv\Scripts\python.exe -u data/model_runs/2026-12-29_Experimenteller_Modellvergleich/supervise_comparison.py --publish

@@ -583,7 +583,7 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
 3. Unter **Reines ML**, **Semi-PI Features** beziehungsweise **Physics-Informed Features**
    Gaußprozess, Random Forest oder **MLP, 2 Schichten** auswählen. Das MLP hat 32 und
    16 Neuronen in den versteckten Schichten und verwendet Tanh, L-BFGS,
-   Standardisierung und L2-Regularisierung `alpha=100`. Einen Modellnamen eingeben und
+   Standardisierung und L2-Regularisierung `alpha=300` im Standardprofil. Das Brier-optimierte Profil verwendet `alpha=100`. Einen Modellnamen eingeben und
    **Trainieren und speichern** starten. Pro Modell und Merkmalsatz läuft ein Fit
    auf allen verwendbaren Versuchen. Mehrere ausgewählte Modelle können parallel
    trainieren.
@@ -600,8 +600,8 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    Für Residual Learning wird außerdem der SPS-Referenzdruck selbst mit eingelesen, berechnet mit den
    Druckskalierungskoeffizienten der Kampagne. Bei älteren Archiven nennt der
    Bericht verwendete Standardwerte.
-   Der Random Forest verwendet 300 Bäume, mindestens 20 Versuche pro Blatt und
-   die Hälfte der Merkmale je Baumaufteilung.
+   Der Random Forest verwendet standardmäßig 150 Bäume, mindestens 10 Versuche pro Blatt,
+   die Hälfte der Merkmale je Baumaufteilung und Tiefe 5.
    Am Referenzdruck liefert der Physik-Prior 50 % `not_flipped`,
    49 % `flipped` und 1 % `overflipped`. Die gelabelten Einzelversuche korrigieren
    diese Ausgangswerte für die vollständige Zieldrehung. Der
@@ -613,8 +613,8 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    ein Netz mit 64 und 32 Neuronen und `alpha=300` im unveränderten scikit-learn-MLPRegressor.
    Die [Gradientenprüfung und der temporäre Vergleich](residual_learning.md#befund-zur-multi-output-gradientenskalierung)
    dokumentieren die versionsspezifische Multi-Output-Inkonsistenz und die
-   Entscheidung für die Standardimplementierung. Der RF verwendet 600 Regressionsbäume mit mindestens zwei
-   Versuchen pro Blatt, 25 % der Merkmale pro Split und maximaler Tiefe 10.
+   Entscheidung für die Standardimplementierung. Der RF verwendet standardmäßig 150 Regressionsbäume
+   mit mindestens 40 Versuchen pro Blatt, `max_features="sqrt"` und maximaler Tiefe 20.
    Die GP-Grenze von 10.000 Versuchen gilt auch für den GPR.
    Unter **Weitere Residual-Ansätze** bleiben der **Residual-Gaußprozess (Probit OvR)**
    und das **Residual-MLP (Logit)** mit ihren bisherigen mathematischen Definitionen

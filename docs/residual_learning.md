@@ -185,7 +185,7 @@ der bisherigen Datengrundlage beträgt der Koeffizient des L2-Terms bei
 `alpha=300` rund 0,0191. Dieser Wert wurde im explorativen
 werkstückbasierten Vergleich ausgewählt. Die historische Logit-Eigenimplementierung
 nutzt `0.03/2` auf ihren Parametervektor. Der direkte MLPClassifier
-verwendet einen anderen Loss mit `alpha=100`. Die jeweilige
+verwendet einen anderen Loss und im finalen Standardprofil `alpha=300`. Die jeweilige
 Zielfunktion bestimmt die Bedeutung der Regularisierungsparameter.
 In kleineren Trainingsfalten ist der L2-Koeffizient aufgrund der Division
 durch die Faltengröße etwas größer.
@@ -269,7 +269,7 @@ Ausgaben geteilt. Die native L2-Regularisierung blieb bei demselben
 Alpha-Wert erhalten. Der Versuch umfasste 30 Fits.
 
 Verwendet wurde der korrigierte Datensatz der historischen Batch-Auswertung
-vom 26.12.2026 (`data/model_runs/2026-12-26/dataset.pkl`) mit 7.848
+vom 26.12.2026 (archiviert unter `D:/Studienarbeit/Archiv_BiBaZu_AutoTune/model_runs/2026-12-26/dataset.pkl`) mit 7.848
 Einzelversuchen an 10 Werkstücken und Merkmalsversion `residual-fill-2x2x2-axis-v4`
 (30 Merkmale, 28 Regressoreingaben). Die fünf gespeicherten Testwerkstückgruppen
 wurden exakt reproduziert.
@@ -348,10 +348,10 @@ Regressor. Das Training verwendet die gemeinsame Residualarchitektur.
 | Einstellung | Wert |
 |---|---|
 | Regressor | RandomForestRegressor (Multi-Output) |
-| Anzahl Bäume | 600 |
-| Mindestanzahl Versuche je Blatt | 2 |
-| Merkmalsanteil je Split | 0,25 |
-| Maximale Tiefe | 10 |
+| Anzahl Bäume | 150 |
+| Mindestanzahl Versuche je Blatt | 40 |
+| Merkmalsauswahl je Split | sqrt |
+| Maximale Tiefe | 20 |
 | Kriterium | squared_error |
 | Bootstrap | True |
 | Zufallsstart | 0 |

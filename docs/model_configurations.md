@@ -1,49 +1,49 @@
 # Finale Konfiguration der zwölf regulären ML-Modelle
 
-## Ergänzung für den experimentellen Vergleich (29.12.2026)
+## Finale Profile für die Studienarbeit (29.12.2026)
 
-Für die experimentelle Validierung wurden die bisherigen Brier-optimierten Standardkonfigurationen
-und die ausgewogenen Konfigurationen aus der zweiten explorativen HPO festgelegt. Die zwölf
-Standardfabriken und deren Parameter bleiben erhalten. Sieben zusätzliche, getrennt auswählbare
-Modelle ergeben insgesamt 19 unterschiedliche Konfigurationen.
+Die ausgewogenen Konfigurationen aus der zweiten explorativen HPO sind die Standardwerte
+für zukünftige RF- und MLP-Fits. Alle zwölf Brier-Referenzmodelle und sieben davon abweichende
+ausgewogene Modelle sind als 19 gespeicherte Konfigurationen verfügbar. Die GP- und
+Residual-MLP-Einstellungen sind in beiden Profilen identisch.
 
-| Modellfamilie | Ansätze | Ausgewogene Hyperparameter |
-|---|---|---|
-| RFC | Pure ML, Semi-PI, Full-PI | 150 Bäume, Tiefe 5, `min_samples_leaf=10`, `max_features=0.5` |
-| MLPC | Pure ML, Semi-PI, Full-PI | `(32, 16)`, `alpha=300` |
-| RFR | Residual PI | 150 Bäume, Tiefe 20, `min_samples_leaf=40`, `max_features="sqrt"` |
-| MLPR | Residual PI | Identisch zur Brier-optimierten Standardkonfiguration |
-| GPC und GPR | Alle regulären GP-Ansätze | Bisherige Standardkonfiguration |
+| Modellfamilie | Ansätze | Standard (ausgewogen) | Brier-optimiert |
+|---|---|---|---|
+| RFC | Pure ML, Semi-PI, Full-PI | 150 Bäume, Tiefe 5, `min_samples_leaf=10`, `max_features=0.5` | 300 Bäume, unbegrenzte Tiefe, `min_samples_leaf=20`, `max_features=0.5` |
+| MLPC | Pure ML, Semi-PI, Full-PI | `(32, 16)`, `alpha=300` | `(32, 16)`, `alpha=100` |
+| RFR | Residual PI | 150 Bäume, Tiefe 20, `min_samples_leaf=40`, `max_features="sqrt"` | 600 Bäume, Tiefe 10, `min_samples_leaf=2`, `max_features=0.25` |
+| MLPR | Residual PI | `(64, 32)`, `alpha=300` | identisch |
+| GPC und GPR | Alle regulären GP-Ansätze | unverändert | identisch |
 
 Die sieben Ergänzungen verwenden dieselben vollständigen Merkmalsdefinitionen, Bibliotheksklassen,
 Vorverarbeitung und denselben physikalischen Prior wie die jeweiligen Standardmodelle. Bei der
 Auswahl wurde aus den fünf Top-1-Kandidaten und beiden Referenzen die höchste werkstücksgemittelte
-CV5-Top-1-Erfolgsquote bei einem Flip-Brier-Score von höchstens Standardwert + 0,005 gewählt.
+CV5-Top-1-Erfolgsquote bei einem Flip-Brier-Score von höchstens Brier-Referenzwert + 0,005 gewählt.
 Maßgeblich war der Mittelwert über die Seeds 0, 1 und 2. Die Auswahl wurde vor LOWO festgelegt.
 
-Das Hyperparameterprofil ist in der Training-Anwendung gesondert auswählbar. Ausgewogen bietet
-ausschließlich RFC, MLPC und RFR an. Gespeicherte Modelle werden über ihren Namen und das Profil
+Das Hyperparameterprofil ist in der Training-Anwendung gesondert auswählbar. Standard verwendet
+die ausgewogenen RFC-, MLPC- und RFR-Parameter und die unveränderten übrigen Modellparameter.
+Gespeicherte Modelle werden über ihren Namen und das Profil
 in Modellverwaltung, Validierung und Empfehlung unterschieden. Der produktive Auswahlscore und
 die Berechnung der Referenzdrücke gelten für beide Profile gleichermaßen.
 
-Die rein Top-1-optimierten Kandidaten und deren Ergebnisse sind weiterhin im separaten
-Untersuchungsordner `data/model_runs/2026-12-28_HPO_Empfehlungserfolg` nachvollziehbar.
-Die beiden für den experimentellen Vergleich ausgewählten Profile werden mit Seed 0 auf dem
-vollständigen Entwicklungsdatensatz exportiert. Die vergleichende Vorvalidierung bleibt eine
-Werkstückvalidierung; die experimentelle Prüfung auf den unabhängigen Validierungswerkstücken
-steht separat an. Siehe [prevalidation.md](prevalidation.md) für den Exportablauf.
+Die Ergebnisse der beiden Optimierungsstufen liegen in `data/model_runs/01_Brier_Optimierung`
+und `data/model_runs/02_Ausgewogene_Optimierung`. Die finale LOWO-Vorvalidierung umfasst zwölf
+reguläre Modelle mit den Standardparametern und den Brier-optimierten Residual RF.
+Der experimentelle Vergleich umfasst Pure ML RF, Full-PI RF, Residual RF, Residual MLP,
+Residual GP und Brier-optimierten Residual RF. Die 19 Modellartefakte wurden mit Seed 0 auf
+dem vollständigen Entwicklungsdatensatz trainiert. Siehe [prevalidation.md](prevalidation.md).
 
 ## Brier-optimierte Basis (28.12.2026)
 
 Stand 28.12.2026. Grundlage sind die Ergebnisse in
-`data/model_runs/2026-12-26_Hyperparametervergleich/weight_comparison/Finale_Empfehlung_Physikgewicht1.md`.
+`data/model_runs/01_Brier_Optimierung/Hyperparameter_und_Ergebnisse.csv`.
 Die explorative Auswahl umfasst 7.848 Einzelversuche aus 37 Kampagnen mit zehn
 Werkstücken, fünf identische werkstückbasierte Kreuzvalidierungsfalten und
 insgesamt 261 Modellvalidierungen. Die stochastischen Kandidaten wurden mit
 den Zufallsstarts 0, 1 und 2 verglichen. Die produktive Konfiguration
 verwendet `random_state=0`. Das abschließende Training und die Evaluation
-erfolgen separat. Die folgenden Angaben beziehen sich auf die neuen
-Standardwerte für zukünftige Fits.
+erfolgen separat. Die folgenden Tabellen dokumentieren die finalen Standardwerte.
 
 ## 1. Modellübersicht
 
@@ -201,7 +201,7 @@ Das Trainingsregister begrenzt GP-Fits auf 10.000 Versuche.
 |---|---|
 | `hidden_layer_sizes` | (32, 16) |
 | `activation`, `solver` | tanh, lbfgs |
-| `alpha` | 100 |
+| `alpha` | 300 |
 | `max_iter`, `max_fun`, `tol` | 2000, 15000, 1e-4 |
 | `random_state` | 0 |
 | `warm_start`, `early_stopping`, `verbose` | False, False, False |
@@ -217,10 +217,10 @@ L-BFGS optimiert die Gewichte und Biases auf dem gesamten Trainingssatz.
 
 | Parameter | Wert |
 |---|---|
-| `n_estimators` | 300 |
-| `min_samples_leaf` | 20 |
+| `n_estimators` | 150 |
+| `min_samples_leaf` | 10 |
 | `max_features` | 0.5 |
-| `max_depth` | None |
+| `max_depth` | 5 |
 | `criterion` | gini |
 | `bootstrap` | True |
 | `random_state`, `n_jobs` | 0, 1 |
@@ -345,10 +345,10 @@ Bibliotheksimplementierung.
 
 | Parameter | Wert |
 |---|---|
-| `n_estimators` | 600 |
-| `min_samples_leaf` | 2 |
-| `max_features` | 0.25 |
-| `max_depth` | 10 |
+| `n_estimators` | 150 |
+| `min_samples_leaf` | 40 |
+| `max_features` | sqrt |
+| `max_depth` | 20 |
 | `criterion` | squared_error |
 | `bootstrap` | True |
 | `random_state`, `n_jobs` | 0, 1 |
@@ -356,7 +356,7 @@ Bibliotheksimplementierung.
 Der RandomForestRegressor verwendet die mittlere Varianz der beobachteten
 Residuen über die Ausgabespalten als Aufteilungskriterium. Jedes Blatt
 speichert den mittleren Residualvektor seiner Beobachtungen. Die
-Vorhersage mittelt die Vektoren der 600 Bäume. Die gemeinsame
+Vorhersage mittelt die Vektoren der 150 Bäume. Die gemeinsame
 Simplexprojektion stellt gültige Klassenwahrscheinlichkeiten sicher.
 
 Für beide RF-Modelle gelten zudem die bisherigen sklearn-Standardwerte
