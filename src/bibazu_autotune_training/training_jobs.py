@@ -22,6 +22,7 @@ from bibazu_autotune.ml.features import (
     feature_list,
 )
 
+from .hyperparameter_profiles import BRIER_PROFILE
 from .physics_informed_features.training import (
     GP_MODEL_KINDS,
     available_training_cpus,
@@ -72,6 +73,7 @@ def _train_job(
     *,
     progress=None,
     model_progress=None,
+    profile=BRIER_PROFILE,
 ):
     observed = None
 
@@ -93,6 +95,7 @@ def _train_job(
             comparison=comparison,
             model_progress=update,
             blas_threads=blas_threads,
+            profile=profile,
         ),
     )
     seconds = observed.training_seconds if observed is not None else None
@@ -124,7 +127,16 @@ def _forward_updates(events, model_progress):
         model_progress(event)
 
 
-def run_training_jobs(dataset, names, directory, progress, *, comparison=None, model_progress=None):
+def run_training_jobs(
+    dataset,
+    names,
+    directory,
+    progress,
+    *,
+    comparison=None,
+    model_progress=None,
+    profile=BRIER_PROFILE,
+):
     version = dataset.feature_version
     if RESIDUAL_MODEL_KINDS.intersection(names) and comparison is None:
         comparison = _comparison_data(dataset)
@@ -149,6 +161,7 @@ def run_training_jobs(dataset, names, directory, progress, *, comparison=None, m
             gp_threads if model_kind in gp_kinds else 1,
             progress=progress,
             model_progress=model_progress,
+            profile=profile,
         )
         return [result]
 
@@ -170,6 +183,7 @@ def run_training_jobs(dataset, names, directory, progress, *, comparison=None, m
                 comparison,
                 gp_threads if model_kind in gp_kinds else 1,
                 model_progress=events.put if events is not None else None,
+                profile=profile,
             ): model_kind
             for model_kind, name in names.items()
         }

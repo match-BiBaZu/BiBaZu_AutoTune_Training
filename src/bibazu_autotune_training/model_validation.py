@@ -102,9 +102,45 @@ def _save_report(path, kind, report):
     return report
 
 
-def cross_validate_model(path, progress=lambda _message: None, *, references=False, gp_cache=None):
+def _file_sha256(path):
+    digest = sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _verified_precomputed_report(path, metadata, *, lowo):
+    key = "lowo_validation" if lowo else "validation"
+    report = metadata.get(key, {})
+    provenance = report.get("precomputed_provenance", {})
+    if report.get("status") != "validated" or report.get("method") != (
+        "leave_one_workpiece_out" if lowo else "group_kfold"
+    ):
+        return None
+    if provenance.get("study") != "frozen_development_validation":
+        return None
+    for filename, hash_key in (
+        (TRAINING_SNAPSHOT_FILENAME, "snapshot_sha256"),
+        ("model.skops", "model_sha256"),
+    ):
+        try:
+            if _file_sha256(path / filename) != provenance.get(hash_key):
+                return None
+        except OSError:
+            return None
+    return report
+
+
+def cross_validate_model(
+    path, progress=lambda _message: None, *, references=False, gp_cache=None, lowo=False
+):
     path = Path(path)
     metadata = read_metadata(path)
+    if not references:
+        if report := _verified_precomputed_report(path, metadata, lowo=lowo):
+            progress("Vorhandene, identische Vorvalidierung wird wiederverwendet.")
+            return report
     model_kind = metadata["model_kind"]
     data = TrainingSnapshot.load(path, metadata)
     estimator = load_model(path).estimator
@@ -116,7 +152,7 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
     )
     # Release the fitted state, including dense GP covariance matrices, before fitting folds.
     del estimator
-    folds = validation_folds(data.features, data.labels, data.groups)
+    folds = validation_folds(data.features, data.labels, data.groups, lowo=lowo)
     angles = data.features[:, target_angle_column(data.version)]
     largest_fold = max((len(train) for train, _ in folds), default=0)
     threads_by_budget = {}
@@ -137,7 +173,7 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
         )
 
     def gp_reference_key(features, version, template):
-        return data.reference_key(features, version), configuration_hash(clone(template))
+        return data.reference_key(features, version), configuration_hash(clone(template)), lowo
 
     def direct_reference(features, version, kind):
         template = model_factory(kind, version)()
@@ -208,7 +244,8 @@ def cross_validate_model(path, progress=lambda _message: None, *, references=Fal
             }
         elif gp_cache is not None and model_kind == GP_MODEL_KIND:
             gp_cache[gp_reference_key(data.features, data.version, saved)] = report
-    return _save_report(path, "validation", report)
+    report["method"] = "leave_one_workpiece_out" if lowo else "group_kfold"
+    return _save_report(path, "lowo_validation" if lowo else "validation", report)
 
 
 def evaluate_external_model(path, campaigns, progress=lambda _message: None):

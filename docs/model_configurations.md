@@ -1,5 +1,40 @@
 # Finale Konfiguration der zwölf regulären ML-Modelle
 
+## Ergänzung für den experimentellen Vergleich (29.12.2026)
+
+Für die experimentelle Validierung wurden die bisherigen Brier-optimierten Standardkonfigurationen
+und die ausgewogenen Konfigurationen aus der zweiten explorativen HPO festgelegt. Die zwölf
+Standardfabriken und deren Parameter bleiben erhalten. Sieben zusätzliche, getrennt auswählbare
+Modelle ergeben insgesamt 19 unterschiedliche Konfigurationen.
+
+| Modellfamilie | Ansätze | Ausgewogene Hyperparameter |
+|---|---|---|
+| RFC | Pure ML, Semi-PI, Full-PI | 150 Bäume, Tiefe 5, `min_samples_leaf=10`, `max_features=0.5` |
+| MLPC | Pure ML, Semi-PI, Full-PI | `(32, 16)`, `alpha=300` |
+| RFR | Residual PI | 150 Bäume, Tiefe 20, `min_samples_leaf=40`, `max_features="sqrt"` |
+| MLPR | Residual PI | Identisch zur Brier-optimierten Standardkonfiguration |
+| GPC und GPR | Alle regulären GP-Ansätze | Bisherige Standardkonfiguration |
+
+Die sieben Ergänzungen verwenden dieselben vollständigen Merkmalsdefinitionen, Bibliotheksklassen,
+Vorverarbeitung und denselben physikalischen Prior wie die jeweiligen Standardmodelle. Bei der
+Auswahl wurde aus den fünf Top-1-Kandidaten und beiden Referenzen die höchste werkstücksgemittelte
+CV5-Top-1-Erfolgsquote bei einem Flip-Brier-Score von höchstens Standardwert + 0,005 gewählt.
+Maßgeblich war der Mittelwert über die Seeds 0, 1 und 2. Die Auswahl wurde vor LOWO festgelegt.
+
+Das Hyperparameterprofil ist in der Training-Anwendung gesondert auswählbar. Ausgewogen bietet
+ausschließlich RFC, MLPC und RFR an. Gespeicherte Modelle werden über ihren Namen und das Profil
+in Modellverwaltung, Validierung und Empfehlung unterschieden. Der produktive Auswahlscore und
+die Berechnung der Referenzdrücke gelten für beide Profile gleichermaßen.
+
+Die rein Top-1-optimierten Kandidaten und deren Ergebnisse sind weiterhin im separaten
+Untersuchungsordner `data/model_runs/2026-12-28_HPO_Empfehlungserfolg` nachvollziehbar.
+Die beiden für den experimentellen Vergleich ausgewählten Profile werden mit Seed 0 auf dem
+vollständigen Entwicklungsdatensatz exportiert. Die vergleichende Vorvalidierung bleibt eine
+Werkstückvalidierung; die experimentelle Prüfung auf den unabhängigen Validierungswerkstücken
+steht separat an. Siehe [prevalidation.md](prevalidation.md) für den Exportablauf.
+
+## Brier-optimierte Basis (28.12.2026)
+
 Stand 28.12.2026. Grundlage sind die Ergebnisse in
 `data/model_runs/2026-12-26_Hyperparametervergleich/weight_comparison/Finale_Empfehlung_Physikgewicht1.md`.
 Die explorative Auswahl umfasst 7.848 Einzelversuche aus 37 Kampagnen mit zehn

@@ -50,6 +50,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .hyperparameter_profiles import BALANCED_PARAMETERS, BALANCED_PROFILE, PROFILE_LABELS
 from .physics_informed_features import CLASSIFIERS
 from .physics_informed_features.dataset import read_campaigns
 from .physics_informed_features.training import validate_training_data
@@ -136,6 +137,10 @@ class TrainingPage(QWidget):
             self.feature_mode.addItem(f"{label} · {len(feature_list(version))} Merkmale", version)
         self.feature_mode.setCurrentIndex(self.feature_mode.findData(AXIS_GEOMETRY_FILL_VERSION))
         form.addRow("Merkmalsatz", self.feature_mode)
+        self.hyperparameter_profile = QComboBox()
+        for profile, label in PROFILE_LABELS.items():
+            self.hyperparameter_profile.addItem(label, profile)
+        form.addRow("Hyperparameterprofil", self.hyperparameter_profile)
         model_options = QGridLayout()
         self.model_checkboxes = {}
         for index, model_kind in enumerate(CLASSIFIERS):
@@ -221,6 +226,7 @@ class TrainingPage(QWidget):
         layout.addWidget(self.report, 2)
         self.name.textChanged.connect(self.update_controls)
         self.feature_mode.currentIndexChanged.connect(self.invalidate)
+        self.hyperparameter_profile.currentIndexChanged.connect(self.invalidate)
         for kind in RESIDUAL_MODEL_KINDS:
             self.model_checkboxes[kind].toggled.connect(self.invalidate)
         self.invalidate()
@@ -318,6 +324,8 @@ class TrainingPage(QWidget):
         )
         for kind, checkbox in self.model_checkboxes.items():
             supported = supports_residual or kind not in RESIDUAL_MODEL_KINDS
+            if self.hyperparameter_profile.currentData() == BALANCED_PROFILE:
+                supported = supported and kind in BALANCED_PARAMETERS
             if not supported and checkbox.isChecked():
                 with QSignalBlocker(checkbox):
                     checkbox.setChecked(False)
@@ -331,6 +339,7 @@ class TrainingPage(QWidget):
             self.campaigns,
             self.name,
             self.feature_mode,
+            self.hyperparameter_profile,
         ):
             widget.setEnabled(not busy)
         self.inspect_button.setEnabled(not busy and self.campaigns.count() > 0)
@@ -488,6 +497,9 @@ class TrainingPage(QWidget):
             self.update_training_selection()
             return
         dataset, name = self.dataset, self.name.text().strip()
+        profile = self.hyperparameter_profile.currentData()
+        if profile == BALANCED_PROFILE:
+            name = f"{name} · {PROFILE_LABELS[profile]}"
         kinds = self.selected_model_kinds()
         names = {
             kind: f"{name} · {FLIP_MODEL_LABELS[kind]}" if len(kinds) > 1 else name
@@ -504,6 +516,7 @@ class TrainingPage(QWidget):
                 directory,
                 progress,
                 model_progress=model_progress,
+                profile=profile,
             ),
             self.show_models,
             reports_models=True,

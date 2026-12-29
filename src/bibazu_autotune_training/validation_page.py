@@ -20,6 +20,7 @@ from bibazu_autotune.ml.model_catalog import read_catalog
 from PyQt6.QtCore import QSignalBlocker, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -35,7 +36,11 @@ from .model_validation import cross_validate_model, evaluate_external_model
 from .training_page import TrainingWorker
 from .training_progress import format_training_time
 
-CHECKS = {"validation": "Kreuzvalidierung", "external_validation": "Externe Prüfung"}
+CHECKS = {
+    "validation": "Kreuzvalidierung",
+    "lowo_validation": "LOWO-Vorvalidierung",
+    "external_validation": "Externe Prüfung",
+}
 
 
 def metrics_line(label, result):
@@ -54,6 +59,15 @@ def report_text(title, report, part_names):
     lines = [metrics_line(title, report)]
     if "folds" in report:
         lines.append(f"{report['folds']} Gruppenfalten")
+    if summary := report.get("seed_summary"):
+        lines.append(
+            f"Mittelwert über {summary['seeds']} Seeds · "
+            f"Brier flipped {summary['brier_flipped']:.4f} · "
+            f"Top 1 je Werkstück {summary['workpiece_top1_success']:.1%} · "
+            f"Top 3 je Werkstück {summary['workpiece_top3_best_success']:.1%} · "
+            f"Regret Top 1 {summary['workpiece_top1_regret']:.1%}"
+        )
+        lines.append("Konfusionsmatrix und Einzelkennzahlen: Seed 0")
     if projection := report.get("simplex_projection"):
         lines.append(
             f"Simplex-Projektion · {projection['fraction_corrected']:.1%} korrigiert"
@@ -149,9 +163,17 @@ class ValidationPage(QWidget):
         self.refresh_button.clicked.connect(lambda: self.refresh_models())
         self.cross_button = QPushButton("Kreuzvalidierung starten")
         self.cross_button.clicked.connect(self.cross_validate)
+        self.validation_method = QComboBox()
+        self.validation_method.addItem("5 Gruppenfalten", False)
+        self.validation_method.addItem("Leave-One-Workpiece-Out", True)
         self.references = QCheckBox("Referenzmodelle für Residual Learning mitprüfen")
         row = QHBoxLayout()
-        for widget in (self.refresh_button, self.cross_button, self.references):
+        for widget in (
+            self.refresh_button,
+            self.validation_method,
+            self.cross_button,
+            self.references,
+        ):
             row.addWidget(widget)
         layout.addLayout(row)
 
@@ -252,6 +274,7 @@ class ValidationPage(QWidget):
         selected = self.selected_models()
         has_snapshot = [p for p in selected if (p / TRAINING_SNAPSHOT_FILENAME).is_file()]
         self.cross_button.setEnabled(editable and bool(has_snapshot))
+        self.validation_method.setEnabled(editable)
         self.external_button.setEnabled(
             editable and bool(selected) and bool(self.campaigns.count())
         )
@@ -334,6 +357,7 @@ class ValidationPage(QWidget):
     def cross_validate(self):
         if self.cross_button.isEnabled():
             cache = {}
+            lowo = self.validation_method.currentData()
             references = self.references.isEnabled() and self.references.isChecked()
             paths = sorted(
                 self.selected_models(),
@@ -342,7 +366,7 @@ class ValidationPage(QWidget):
             self.start(
                 paths,
                 lambda p, progress: cross_validate_model(
-                    p, progress, references=references, gp_cache=cache
+                    p, progress, references=references, gp_cache=cache, lowo=lowo
                 ),
             )
 

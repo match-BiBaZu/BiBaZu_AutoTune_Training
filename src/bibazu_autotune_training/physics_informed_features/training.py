@@ -25,6 +25,7 @@ from bibazu_autotune.ml.features import (
 from bibazu_autotune.ml.fit_progress import observe_fit
 from bibazu_autotune.ml.offset_coverage import OFFSET_TRAINING_SETUPS
 
+from ..hyperparameter_profiles import BRIER_PROFILE, PROFILE_LABELS, profile_factory
 from ..training_progress import TrainingUpdate
 from ..training_registry import CLASSIFIERS
 from .gaussian_process import observe_gp_optimizer
@@ -123,13 +124,15 @@ def validate_training_data(dataset, model_kinds):
             )
 
 
-def validation_folds(features, labels, groups):
-    from sklearn.model_selection import GroupKFold
+def validation_folds(features, labels, groups, *, lowo=False):
+    from sklearn.model_selection import GroupKFold, LeaveOneGroupOut
 
     count = len(set(groups))
     if count < 2:
         return []
-    folds = list(GroupKFold(n_splits=min(count, 5)).split(features, labels, groups))
+    splitter = LeaveOneGroupOut() if lowo else GroupKFold(n_splits=min(count, 5))
+    labels = np.asarray(labels)
+    folds = list(splitter.split(features, labels, groups))
     classes = set(labels)
     if any(set(labels[train]) != classes for train, _ in folds):
         return []
@@ -209,6 +212,9 @@ def score_predictions(labels, predictions, ordered, groups, angles):
     def metrics(y, p):
         return {
             "trials": len(y),
+            "accuracy": float(np.mean(np.asarray(ordered)[p.argmax(axis=1)] == y)),
+            "brier_multiclass": float(np.mean(np.sum((p - (y[:, None] == ordered)) ** 2, axis=1))),
+            "true_probability_zero": float(np.mean(p[y[:, None] == ordered] == 0)),
             "log_loss": float(log_loss(y, p, labels=ordered)),
             "brier_flipped": float(np.mean((p[:, flipped_index] - (y == "flipped")) ** 2)),
             "confusion_matrix": confusion_matrix(
@@ -242,6 +248,7 @@ def train_and_save(
     comparison=None,
     model_progress=None,
     blas_threads=None,
+    profile=BRIER_PROFILE,
 ):
     from threadpoolctl import threadpool_limits
 
@@ -256,7 +263,7 @@ def train_and_save(
     uses_reference = (
         feature_version in BASE_VERSION_BY_RESIDUAL or feature_version in RELATIVE_PRESSURE_VERSIONS
     )
-    estimator = model_factory(model_kind, feature_version)()
+    estimator = profile_factory(model_factory(model_kind, feature_version), model_kind, profile)()
     if blas_threads is None:
         blas_threads = select_blas_threads(training_blas_threads(model_kind), len(labels), progress)
     with threadpool_limits(limits=1), threadpool_limits(limits=blas_threads, user_api="blas"):
@@ -302,6 +309,8 @@ def train_and_save(
         estimator,
         {
             "name": name,
+            "hyperparameter_profile": profile,
+            "hyperparameter_profile_label": PROFILE_LABELS[profile],
             "campaign_ids": dataset.campaigns,
             "part_groups": sorted(set(dataset.groups)),
             "class_counts": dict(dataset.counts),
