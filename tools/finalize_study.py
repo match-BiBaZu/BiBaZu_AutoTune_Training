@@ -526,13 +526,26 @@ Die ursprünglichen Läufe und älteren Modelle werden unter
 
 
 def init_renderer():
-    global renderer, app, catalog, trials, feature_columns
+    global renderer, app, catalog, trials, feature_columns, LowoPlotGrid
     sys.path.insert(0, str(RENDERER))
     import export_thesis_rasters as renderer
     from bibazu_autotune.ml.features import feature_list
 
     app = renderer.QApplication([])
     renderer.QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts/arial.ttf"))
+
+    class LowoPlotGrid(renderer.PlotGrid):
+        def cell(self, pressure, duration):
+            if pressure in self.pressure_index and duration in self.duration_index:
+                return super().cell(pressure, duration)
+            # The restricted recommendation can lie between fine-grid cells (e.g. 5750/75).
+            # Keep its precise coordinates without snapping it to a different setting.
+            width = self.area.width() / len(self.pressures)
+            height = self.area.height() / len(self.durations)
+            return renderer.QRectF(
+                self.x(pressure) - width / 2, self.y(duration) - height / 2, width, height
+            )
+
     catalog = read(COMPARISON / "models.json")
     trials = load_trials()
     source_names = [name for name, _ in feature_list("residual-fill-2x2x2-axis-v4")]
@@ -552,16 +565,50 @@ def saved(stem):
     return reader.canRead() and reader.size().width() == 4252 and reader.size().height() == 2126
 
 
-def plot(stem, grid, values, refs, quantity, best=None, count_flags=None):
-    if not saved(stem):
-        renderer.save_figure(stem, grid, values, refs, quantity, best=best, count_flags=count_flags)
+def plot(
+    stem,
+    grid,
+    values,
+    refs,
+    quantity,
+    best=None,
+    count_flags=None,
+    *,
+    restricted=False,
+    refresh=False,
+):
+    if not refresh and saved(stem):
+        return
+    temporary = stem.with_name(stem.name + "_partial")
+    original_legend = renderer.top_legend
+
+    def restricted_legend(painter, entries, area=renderer.PLOT):
+        original_legend(
+            painter,
+            [
+                (kind, label.replace("Recommended setting:", "Restricted setting:"), color)
+                for kind, label, color in entries
+            ],
+            area,
+        )
+
+    if restricted:
+        renderer.top_legend = restricted_legend
+    try:
+        renderer.save_figure(
+            temporary, grid, values, refs, quantity, best=best, count_flags=count_flags
+        )
+        assert saved(temporary), temporary
+        temporary.with_suffix(".png").replace(stem.with_suffix(".png"))
+    finally:
+        renderer.top_legend = original_legend
 
 
 def grid_points(pressures, durations):
     return [(int(p), int(d)) for d in durations for p in pressures]
 
 
-def model_plots(folder, data, setup, model_key, *, restricted=False, fold=None):
+def model_plots(folder, data, setup, model_key, *, restricted=False, fold=None, refresh=False):
     record = catalog[model_key]
     profile = (
         "unveraendert"
@@ -569,43 +616,50 @@ def model_plots(folder, data, setup, model_key, *, restricted=False, fold=None):
         else record["profile"]
     )
     prefix = f"{record['model']}_{profile}"
-    axis = "" if restricted else "plot_"
-    pressures = setup[axis + "pressures"]
-    durations = setup[axis + "durations"]
+    pressures = setup["plot_pressures"]
+    durations = setup["plot_durations"]
     points = grid_points(pressures, durations)
-    grid = renderer.PlotGrid(pressures, durations, renderer.PLOT)
-    probs = data[axis + "probabilities"][:, 0]
-    scores = data[axis + "selection_scores"]
-    indices = data["recommendation_indices" if restricted else "plot_selection_indices"]
-    best = points[int(indices[0])]
-    mask = setup["measured"] if restricted else np.ones(len(points), dtype=bool)
+    grid = (LowoPlotGrid if restricted else renderer.PlotGrid)(pressures, durations, renderer.PLOT)
+    probs = data["plot_probabilities"][:, 0]
     if restricted:
+        from bibazu_autotune.ml.search import _selection_scores
+
+        # Show all predictions on the dense grid; evaluate the recommendation only
+        # against the original measured grid and keep its established coordinates.
+        scores = _selection_scores(pressures, durations, probs)
+        measured_points = grid_points(setup["pressures"], setup["durations"])
+        index = int(data["recommendation_indices"][0])
+        assert setup["measured"][index]
+        best = measured_points[index]
+        assert pressures[0] <= best[0] <= pressures[-1] and durations[0] <= best[1] <= durations[-1]
         # Extrapolation is relative to the workpieces seen by this fold's estimator.
         columns = feature_columns[model_key]
         training = trials["features"][trials["folds"] != fold][:, columns]
-        features = setup["features"][:, columns]
+        features = setup["plot_features"][:, columns]
         minimum, maximum = training.min(axis=0), training.max(axis=0)
         outside = (
             ((features < minimum) & ~np.isclose(features, minimum, rtol=1e-8, atol=1e-12))
             | ((features > maximum) & ~np.isclose(features, maximum, rtol=1e-8, atol=1e-12))
         ).any(axis=1)
     else:
+        scores = data["plot_selection_scores"]
+        best = points[int(data["plot_selection_indices"][0])]
         outside = data["plot_outside_features"].any(axis=1)
-    assert len(probs) == len(scores) == len(points) and mask[int(indices[0])]
+    assert len(probs) == len(scores) == len(points)
     for name, quantity, values in (("PFlip", "P(Flip)", probs), ("Score", "Score", scores)):
         cells = {
             point: renderer.Cell(renderer.heatmap_color(float(value)), extrapolated=bool(extra))
-            if measured
-            else renderer.Cell(renderer.NO_DATA)
-            for point, value, extra, measured in zip(points, values, outside, mask, strict=True)
+            for point, value, extra in zip(points, values, outside, strict=True)
         }
         plot(
             folder / f"{prefix}_{name}",
             grid,
             cells,
-            setup[axis + "reference_sps_mbar"],
+            setup["plot_reference_sps_mbar"],
             quantity,
             best,
+            restricted=restricted,
+            refresh=refresh,
         )
 
 
@@ -705,6 +759,35 @@ def render_case(case):
     return 12
 
 
+def refresh_lowo_case(case):
+    task = Path(case["key"]).name
+    with np.load(COMPARISON / "grids" / case["key"] / "setup.npz", allow_pickle=False) as z:
+        setup = {key: z[key] for key in z.files}
+    folds = np.unique(trials["folds"][trials["tasks"] == task])
+    assert len(folds) == 1
+    fold = int(folds[0])
+    folder = development_folder(OUT[2] / "Entwicklungswerkstuecke/LOWO", case)
+    for model_key in sorted(final_keys(catalog)):
+        record = catalog[model_key]
+        with np.load(
+            fold_dir(record, 0, fold) / "grids" / f"{task}.npz", allow_pickle=False
+        ) as data:
+            model_plots(folder, data, setup, model_key, restricted=True, fold=fold, refresh=True)
+    return 26
+
+
+def refresh_lowo(workers):
+    cases = [case for case in read(COMPARISON / "cases.json") if case["type"] == "development"]
+    with ProcessPoolExecutor(max_workers=workers, initializer=init_renderer) as pool:
+        count = 0
+        for case, n in zip(cases, pool.map(refresh_lowo_case, cases), strict=True):
+            count += n
+            print(f"LOWO raster {case['key']} ({count} images)", flush=True)
+    assert count == len(cases) * 13 * 2 == 936
+    assert len(list((OUT[2] / "Entwicklungswerkstuecke/LOWO").rglob("*.png"))) == count
+    write_raster_readme()
+
+
 def render(workers):
     OUT[2].mkdir(exist_ok=True)
     cases = read(COMPARISON / "cases.json")
@@ -715,6 +798,10 @@ def render(workers):
             print(f"Raster {case['key']} ({expected} images)", flush=True)
     assert expected == 2064 and len(list(OUT[2].rglob("*.png"))) == expected
     write(OUT[2] / "Aufgaben.csv", cases_to_rows(cases))
+    write_raster_readme()
+
+
+def write_raster_readme():
     markdown(
         OUT[2] / "README.md",
         """
@@ -725,13 +812,17 @@ Einzelabbildungen im Format der ursprünglichen Studienarbeitsraster (180 × 90 
 - [Messdaten](Entwicklungswerkstuecke/Messdaten) der 36 Entwicklungsaufgaben:
   beobachteter Flip-Anteil und gültige Klassenanzahlen.
 - [Volltraining](Entwicklungswerkstuecke/Volltraining): 13 Modelle, Seed 0, Standardraster.
-- [LOWO](Entwicklungswerkstuecke/LOWO): 13 Modelle, Seed 0, jeweils ausgeschlossenes Werkstück
-  und tatsächlich gemessene Einstellungen.
+- [LOWO](Entwicklungswerkstuecke/LOWO): 13 Modelle, Seed 0, jeweils ausgeschlossenes Werkstück,
+  vollständiges Prognoseraster von 1000 bis 6000 mbar und 20 bis 100 ms.
 - [Validierungswerkstücke](Validierungswerkstuecke): sechs Kandidaten und zehn Aufgaben.
 
 PFlip und Score sind separate PNG-Dateien. Die Empfehlung ist gelb, der analytische
-SPS-Referenzdruck pink und Extrapolation schraffiert. Graue LOWO-Zellen sind ungemessen.
-Die LOWO-Kennzahlen im Ergebnisordner mitteln über alle verfügbaren Seeds.
+SPS-Referenzdruck pink und Extrapolation relativ zum Trainingsbereich der jeweiligen Falte
+schraffiert. Die LOWO-Raster enthalten auch Prognosen für ungemessene Einstellungen. Der
+gelbe Marker zeigt die Restricted Recommendation auf tatsächlich gemessenen Einstellungen.
+Der dargestellte Score wird auf dem vollständigen, feineren Prognoseraster berechnet.
+Die LOWO-Kennzahlen im Ergebnisordner verwenden weiterhin ausschließlich die Restricted
+Recommendation und mitteln über alle verfügbaren Seeds.
 Validierungsraster zeigen Prognosen; die experimentellen Ergebnisse stehen noch aus.
 
 [Aufgabenübersicht](Aufgaben.csv) mit Werkstücken, Aufgabenkennungen und relativen Bildordnern.
@@ -765,10 +856,12 @@ def cases_to_rows(cases):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("prepare", "render"))
+    parser.add_argument("stage", choices=("prepare", "render", "refresh-lowo"))
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     if args.stage == "prepare":
         prepare()
+    elif args.stage == "refresh-lowo":
+        refresh_lowo(args.workers)
     else:
         render(args.workers)
