@@ -227,7 +227,11 @@ def read_campaigns(
                 key = setup_key, duration
                 if key not in references:
                     analytical = context.analytical_gauge(duration) if with_pressure else None
-                    reference = context.reference_sps_mbar(analytical) if needs_reference else None
+                    reference = (
+                        context.reference_sps_mbar(analytical, duration)
+                        if needs_reference
+                        else None
+                    )
                     references[key] = analytical, reference
                 analytical, reference = references[key]
                 if with_pressure:

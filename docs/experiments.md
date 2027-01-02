@@ -600,6 +600,9 @@ liest die mitgelieferte Tabelle für den CSV-Export. Die Eingabemerkmale von
    Für Residual Learning wird außerdem der SPS-Referenzdruck selbst mit eingelesen, berechnet mit den
    Druckskalierungskoeffizienten der Kampagne. Bei älteren Archiven nennt der
    Bericht verwendete Standardwerte.
+   Die aktuellen Koeffizienten enthalten die Kalibriergeraden für 20 ms, 30 ms
+   und ab 40 ms. Für die Neuberechnung wird die jeweilige Impulsdauer verwendet.
+   Ältere Modellartefakte mit einem einzigen Koeffizientenpaar behalten ihre konstante Skalierung.
    Der Random Forest verwendet standardmäßig 150 Bäume, mindestens 10 Versuche pro Blatt,
    die Hälfte der Merkmale je Baumaufteilung und Tiefe 5.
    Am Referenzdruck liefert der Physik-Prior 50 % `not_flipped`,

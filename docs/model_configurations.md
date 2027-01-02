@@ -135,7 +135,10 @@ Berechnung verwendet die korrigierte Schnittgeometrie der STL.
 
 Der in den relativen Merkmalen verwendete Referenzdruck ergibt sich aus dem
 analytischen Druckmodell und der Druckskalierung der Kampagne (bzw. des
-gespeicherten Modellstands für die Empfehlung).
+gespeicherten Modellstands für die Empfehlung). Bei der impulsdauerabhängigen
+Kalibrierung werden die Koeffizienten für die jeweilige Impulsdauer interpoliert.
+Ein älterer Modellstand mit einem einzigen Koeffizientenpaar verwendet dieses
+auch für 20 und 30 ms.
 Die Druckdifferenz ist $p_{\mathrm{set}}-p_{\mathrm{ref}}$ und das Verhältnis
 $p_{\mathrm{set}}/p_{\mathrm{ref}}$; bei einer nichtpositiven Referenz ist das
 Verhältnis null.

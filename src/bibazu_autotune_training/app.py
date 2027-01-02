@@ -24,7 +24,7 @@ from bibazu_autotune.plc_config import add_plc_arguments
 from bibazu_autotune.pose_dialog import PartPoseDialog
 from bibazu_autotune.pose_preview import render_mesh_preview
 from bibazu_autotune.preparation import AutotuneSettingsPage, GeometryWorker
-from bibazu_autotune.pressure_scaling import scale_pressure
+from bibazu_autotune.pressure_scaling import scale_pressure_for_duration
 from bibazu_autotune.profiles import empty_parameters
 from bibazu_autotune.roadmap_transition_dialog import (
     RoadmapTransitionDialog,
@@ -1089,9 +1089,7 @@ class TrainingWindow(QMainWindow):
             duration,
             configuration,
         )
-        scaled = scale_pressure(
-            prediction.gauge_pa, configuration.pressure_scale_a, configuration.pressure_scale_b_pa
-        )
+        scaled = scale_pressure_for_duration(prediction.gauge_pa, duration, configuration)
         return {"pressure": asdict(prediction), "sps_pressure": asdict(scaled)}
 
     def update_pressure_reference(self):

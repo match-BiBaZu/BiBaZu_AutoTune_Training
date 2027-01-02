@@ -10,12 +10,14 @@ from test_experiments import plan_assets as plan_assets
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from bibazu_autotune.analytical_model import ModelConfiguration
 from bibazu_autotune.engine import atomic_json
+from bibazu_autotune.ml.features import model_coefficients
 from bibazu_autotune.pressure_reference_view import REFERENCE_COLOR
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtWidgets import QApplication, QMessageBox, QPushButton
 
-from bibazu_autotune_training.grid_overview import GridOverviewDialog
+from bibazu_autotune_training.grid_overview import GridOverviewDialog, archived_predictions
 from bibazu_autotune_training.models import BAD_REVIEW_REASON, GOOD_REVIEW_REASON, SweepRange
 from bibazu_autotune_training.review import ReviewPage
 from bibazu_autotune_training.storage import CampaignStore, read_json
@@ -152,6 +154,23 @@ def test_grid_overview_stays_open_during_review_and_updates_counts(review_case):
     assert dialog.table.model().pressures == [2000, 2100]
     assert dialog.table.model().durations == [100, 110]
     assert not errors
+
+
+def test_archived_reference_pressure_uses_recorded_calibration():
+    durations = [20, 30, 40]
+    values = {str(t): {"pressure": {"gauge_pa": 200000}} for t in durations}
+    plan = SimpleNamespace(
+        snapshot={
+            "configuration": {"pressure_scale_a": 1.5485, "pressure_scale_b_pa": 43216.7},
+            "analytical_by_duration": values,
+        }
+    )
+    observations = {t: set() for t in durations}
+    legacy = archived_predictions(plan, durations, observations)
+    assert [legacy[t][1] for t in durations] == pytest.approx([3529.167] * 3)
+    plan.snapshot["configuration"] = model_coefficients(ModelConfiguration())
+    current = archived_predictions(plan, durations, observations)
+    assert [current[t][1] for t in durations] == pytest.approx([4121.689, 3619.504, 3529.167])
 
 
 def test_grid_overview_shows_archived_and_scaled_reference(plan_assets, tmp_path, qt_application):

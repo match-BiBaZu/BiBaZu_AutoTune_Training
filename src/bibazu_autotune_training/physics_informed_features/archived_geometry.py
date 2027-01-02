@@ -27,6 +27,7 @@ from bibazu_autotune.ml.material_fill import material_fills
 from bibazu_autotune.ml.offset_coverage import is_20x20_support, offset_training_setup
 from bibazu_autotune.model_defaults import validate_density
 from bibazu_autotune.orientation_animation import rotate
+from bibazu_autotune.pressure_scaling import archived_pressure_scaling
 from bibazu_autotune.trial_context import normalize_quaternion
 
 from ..storage import inside
@@ -289,6 +290,7 @@ def campaign_setup(store, coefficients=None):
     ):
         finite_number(raw_config.get(name), name)
     raw_config["mounts"] = tuple(NozzleMount(**m) for m in raw_config["mounts"])
+    raw_config.update(archived_pressure_scaling(raw_config))
     config = ModelConfiguration(**raw_config)
     if coefficients is not None:
         config = with_model_coefficients(config, coefficients)

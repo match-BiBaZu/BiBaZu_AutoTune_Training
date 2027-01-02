@@ -2,6 +2,7 @@
 
 from collections import Counter, defaultdict
 from math import ceil, isfinite
+from types import SimpleNamespace
 
 from bibazu_autotune.ml.features import context_from_snapshot
 from bibazu_autotune.pressure_reference_view import (
@@ -11,9 +12,8 @@ from bibazu_autotune.pressure_reference_view import (
     reference_swatch,
 )
 from bibazu_autotune.pressure_scaling import (
-    DEFAULT_PRESSURE_SCALE_A,
-    DEFAULT_PRESSURE_SCALE_B_PA,
-    scale_pressure,
+    archived_pressure_scaling,
+    scale_pressure_for_duration,
 )
 from bibazu_autotune.recipes import LIMITS
 from PyQt6.QtCore import QAbstractTableModel, QSignalBlocker, Qt
@@ -75,14 +75,14 @@ def archived_predictions(plan, durations, trial_pressures):
         if sps is None and analytical is not None:
             try:
                 sps = (
-                    scale_pressure(
+                    scale_pressure_for_duration(
                         analytical * 100,
-                        config.get("pressure_scale_a", DEFAULT_PRESSURE_SCALE_A),
-                        config.get("pressure_scale_b_pa", DEFAULT_PRESSURE_SCALE_B_PA),
+                        duration,
+                        SimpleNamespace(**archived_pressure_scaling(config)),
                     ).gauge_pa
                     / 100
                 )
-            except (ValueError, OverflowError):
+            except (KeyError, ValueError, OverflowError):
                 pass
         predictions[duration] = analytical, sps
     return predictions
